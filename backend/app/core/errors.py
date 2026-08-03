@@ -1,0 +1,131 @@
+"""Typed application errors and their HTTP mapping.
+
+Every failure the user can plausibly hit gets a specific class with an actionable
+message. The UI renders ``remedy`` verbatim, so a missing LM Studio produces a
+setup card rather than a stack trace.
+"""
+
+from __future__ import annotations
+
+from fastapi import status
+
+
+class VisionDiffError(Exception):
+    """Base class for all expected VisionDiff failures."""
+
+    http_status: int = status.HTTP_500_INTERNAL_SERVER_ERROR
+    code: str = "internal_error"
+
+    def __init__(self, message: str, *, remedy: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        self.remedy = remedy
+
+    def to_payload(self) -> dict[str, str | None]:
+        return {"code": self.code, "message": self.message, "remedy": self.remedy}
+
+
+class LMStudioUnavailableError(VisionDiffError):
+    """The LM Studio server could not be reached and could not be started."""
+
+    http_status = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "lmstudio_unavailable"
+
+
+class LMStudioApiError(VisionDiffError):
+    """LM Studio responded, but with an error."""
+
+    http_status = status.HTTP_502_BAD_GATEWAY
+    code = "lmstudio_api_error"
+
+
+class ModelNotFoundError(VisionDiffError):
+    http_status = status.HTTP_404_NOT_FOUND
+    code = "model_not_found"
+
+
+class ModelNotVisionCapableError(VisionDiffError):
+    """A Model was selected for a Comparison but cannot accept images.
+
+    Guarded at selection time rather than at inference time, because discovering
+    this halfway through a Run wastes minutes of GPU time.
+    """
+
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "model_not_vision_capable"
+
+
+class InsufficientResourcesError(VisionDiffError):
+    """The Fit Estimator returned RED for a requested Model."""
+
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "insufficient_resources"
+
+
+class ConfirmationRequiredError(VisionDiffError):
+    """A destructive action was requested without explicit confirmation.
+
+    Distinct from a generic failure so the UI can open its confirmation dialog
+    rather than showing an error.
+    """
+
+    http_status = status.HTTP_400_BAD_REQUEST
+    code = "confirmation_required"
+
+
+class ModelNotDeletableError(VisionDiffError):
+    """The Model exists but VisionDiff must not remove it.
+
+    Chiefly models bundled with LM Studio itself, which live outside the user's
+    download directories and would break the installation if removed.
+    """
+
+    http_status = status.HTTP_409_CONFLICT
+    code = "model_not_deletable"
+
+
+class InsufficientDiskError(VisionDiffError):
+    """Not enough free disk to complete a download."""
+
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "insufficient_disk"
+
+
+class DatasetNotFoundError(VisionDiffError):
+    http_status = status.HTTP_404_NOT_FOUND
+    code = "dataset_not_found"
+
+
+class DatasetInvalidError(VisionDiffError):
+    """An imported Dataset failed schema or checksum validation."""
+
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "dataset_invalid"
+
+
+class RunNotFoundError(VisionDiffError):
+    http_status = status.HTTP_404_NOT_FOUND
+    code = "run_not_found"
+
+
+class ComparisonNotFoundError(VisionDiffError):
+    http_status = status.HTTP_404_NOT_FOUND
+    code = "comparison_not_found"
+
+
+class RunnerBusyError(VisionDiffError):
+    """Another Comparison holds the sequential execution lock.
+
+    VisionDiff deliberately refuses to run two Models concurrently: doing so would
+    contend for VRAM and make every latency measurement meaningless.
+    """
+
+    http_status = status.HTTP_409_CONFLICT
+    code = "runner_busy"
+
+
+class ToolMissingError(VisionDiffError):
+    """A required external tool (ffmpeg, the lms CLI) is not installed."""
+
+    http_status = status.HTTP_503_SERVICE_UNAVAILABLE
+    code = "tool_missing"

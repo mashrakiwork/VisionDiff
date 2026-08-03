@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+/* VisionDiff design tokens.
+   Dark-first: this is a tool for reading dense numeric data for long stretches,
+   and the Regression Matrix reads better against a dark ground. */
+@theme {
+  --color-surface-0: oklch(0.17 0.012 265);
+  --color-surface-1: oklch(0.21 0.014 265);
+  --color-surface-2: oklch(0.25 0.016 265);
+  --color-surface-3: oklch(0.31 0.018 265);
+
+  --color-ink-0: oklch(0.97 0.004 265);
+  --color-ink-1: oklch(0.83 0.012 265);
+  --color-ink-2: oklch(0.66 0.016 265);
+  --color-ink-3: oklch(0.52 0.018 265);
+
+  --color-accent: oklch(0.72 0.16 250);
+  --color-accent-soft: oklch(0.35 0.09 250);
+
+  /* Verdict colours. Deliberately never carrying meaning alone: every verdict is
+     also labelled in words, because red/green is unreadable for a meaningful
+     share of viewers. */
+  --color-improve: oklch(0.76 0.17 155);
+  --color-improve-soft: oklch(0.32 0.08 155);
+  --color-regress: oklch(0.68 0.2 25);
+  --color-regress-soft: oklch(0.32 0.1 25);
+  --color-neutral: oklch(0.78 0.13 85);
+  --color-neutral-soft: oklch(0.33 0.07 85);
+
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: var(--color-surface-0);
+  color: var(--color-ink-1);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Tabular numerals wherever a metric appears, so columns of numbers stay aligned
+   instead of jittering as values update. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Indeterminate progress bar. Used where real progress is unavailable — it
+   conveys "working" without implying a percentage we do not have. */
+@keyframes slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: var(--color-surface-0);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-surface-3);
+  border-radius: 5px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-ink-3);
+}

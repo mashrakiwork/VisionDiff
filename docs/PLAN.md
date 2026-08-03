@@ -1,0 +1,358 @@
+# VisionDiff — Architecture & Delivery Plan
+
+> **Tagline:** *Compare Vision AI Models.* Local, reproducible, side-by-side regression testing for vision-language models via LM Studio.
+
+**Status:** planning · nothing committed · `2026-08-03`
+
+---
+
+## 0. Why this project
+
+Comparing two vision-language models locally is mostly done by impression: load
+one, ask it a few questions, form a view. That view is unrepeatable and
+unfalsifiable, and it gets less reliable the closer the two models are.
+
+VisionDiff answers a narrower, answerable question instead. Given a fixed dataset
+with ground truth, fixed decoding parameters and byte-identical inputs, **which
+samples did the Candidate get right that the Baseline got wrong — and which did
+it break?** Everything runs on one local machine through LM Studio, strictly
+sequentially, so a latency number measures the model rather than the scheduler.
+
+That framing turns "is this model better" into a regression test, which is a
+question that has an answer.
+
+---
+
+## 1. Canonical terminology (single source of truth)
+
+Every layer — DB columns, API fields, TypeScript types, UI labels, README — uses **these words and only these words**. This is enforced by a glossary test in CI.
+
+| Term | Meaning |
+|---|---|
+| **Model** | A vision-capable model in LM Studio. Identity = `model_key` + `variant` (quant). e.g. `google/gemma-4-26b-a4b-qat@q4_0` |
+| **Baseline** | The reference model in a comparison (usually older / smaller / more quantized) |
+| **Candidate** | The model being evaluated *against* the Baseline |
+| **Dataset** | A versioned collection of Samples with Ground Truth |
+| **Sample** | One unit of work: image(s) + prompt + **Ground Truth** + metadata |
+| **Ground Truth** | The verified expected answer for a Sample |
+| **Task Type** | `ocr_text` · `doc_vqa` · `chart_qa` · `counting` · `vqa_mcq` · `vqa_open` · `caption` · `json_extract` · `grounding_bbox` |
+| **Scorer** | Deterministic metric function bound to a Task Type |
+| **Prediction** | One Model's raw output for one Sample (+ latency, tokens, TTFT) |
+| **Score** | A Prediction evaluated against Ground Truth → `0.0–1.0` + pass/fail |
+| **Run** | One Model × one Dataset execution → Predictions + **Scorecard** |
+| **Scorecard** | Aggregated metrics for a single Run |
+| **Comparison** | Baseline Run vs Candidate Run over the **same** Dataset + params |
+| **Verdict** | Comparison outcome: **IMPROVEMENT** · **REGRESSION** · **NO CHANGE** |
+| **Transition** | Per-Sample outcome: `both_pass` · `both_fail` · **`fixed`** · **`broke`** |
+| **Regression Matrix** | The 2×2 of Transitions — the hero visual of the report |
+| **Fingerprint** | SHA-256 identity of a Run for caching (see §6) |
+| **Fit Estimate** | Predicted hardware feasibility: `GREEN` / `AMBER` / `RED` |
+
+> **Design note.** *Baseline vs Candidate* is deliberate — it is the vocabulary of ML regression testing, and it is the only framing under which "regression vs improvement" (requirement #4) is a well-defined question.
+
+---
+
+## 2. System architecture
+
+```mermaid
+flowchart TB
+    subgraph FE["Frontend · React 19 + TS + Vite"]
+        UI1[Models Catalog]
+        UI2[Datasets Gallery]
+        UI3[New Comparison]
+        UI4[Run Console · SSE]
+        UI5[Comparison Report]
+        UI6[History]
+    end
+
+    subgraph BE["Backend · FastAPI (Python 3.12)"]
+        API[REST + SSE API]
+        ORCH[Run Orchestrator<br/>GLOBAL SEQUENTIAL LOCK]
+        LMS[LM Studio Client]
+        HW[Hardware Probe + Fit Estimator]
+        DS[Dataset Registry + Loader]
+        SC[Scorer Registry]
+        JD[Judge · optional]
+        RPT[Report Builder]
+        CLD[Cloud Upload · simulated]
+    end
+
+    subgraph EXT["Local machine"]
+        LMSTUDIO[(LM Studio<br/>:1234 · v1 REST)]
+        GPU[(CUDA · RTX 4080)]
+        FFM[ffmpeg]
+        DB[(SQLite / Postgres)]
+        FS[(artifacts/ + datasets/)]
+    end
+
+    FE <--> API
+    API --> ORCH --> LMS --> LMSTUDIO --> GPU
+    ORCH --> DS --> FFM
+    ORCH --> SC --> JD
+    HW --> GPU
+    API --> RPT --> CLD --> FS
+    BE --> DB
+```
+
+### 2.1 Backend stack
+
+| Concern | Choice | Rationale |
+|---|---|---|
+| Framework | **FastAPI** + Uvicorn | Async-native, typed request models, OpenAPI schema for free |
+| ORM | **SQLAlchemy 2.0 async** + Alembic | Async ORM over SQLite or Postgres; Alembic versions the schema |
+| DB | **SQLite** default, `DATABASE_URL` swaps to **Postgres** | Zero-setup demo, production-shaped |
+| Validation | **Pydantic v2** | Shared schema → auto-generated TS types |
+| Live progress | **SSE** (`text/event-stream`) | Simpler + more robust than WS for one-way progress |
+| GPU telemetry | **pynvml** + `nvidia-smi` fallback | CUDA requirement |
+| Media prep | **ffmpeg** subprocess | Canonical image normalization + video frame extraction |
+| Tests | **pytest** + `pytest-asyncio` + `respx` | Mock LM Studio; CI runs without a GPU |
+| Lint | **ruff** + **mypy --strict** | Signals engineering discipline |
+
+### 2.2 Frontend stack
+
+React 19 · TypeScript (strict) · Vite · **Tailwind v4 + shadcn/ui** · **TanStack Query** (server state) · **Zustand** (UI state) · **Recharts** (charts) · **framer-motion** (transitions) · `openapi-typescript` for auto-generated API types.
+
+Dark-first, high-contrast, generous whitespace, monospace for model keys and metrics. No emoji-as-icon; Lucide only.
+
+---
+
+## 3. Module design
+
+```
+backend/app/
+├─ main.py
+├─ core/            config.py · logging.py · errors.py · glossary.py
+├─ db/              models.py · session.py · migrations/
+├─ lmstudio/        client.py · catalog.py · downloads.py · lifecycle.py · cli.py
+├─ hardware/        probe.py · fit_estimator.py
+├─ datasets/        registry.py · loader.py · media.py(ffmpeg) · importer.py · builtin/
+├─ scoring/         base.py · exact_match.py · anls.py · relaxed_acc.py ·
+│                   numeric.py · json_f1.py · iou.py · judge.py · registry.py
+├─ runs/            orchestrator.py · executor.py · fingerprint.py · events.py
+├─ comparison/      differ.py · verdict.py · stats.py
+├─ reporting/       html_builder.py · templates/ · cloud_sim.py
+└─ api/v1/          models.py · datasets.py · runs.py · comparisons.py ·
+                    hardware.py · reports.py · events.py
+```
+
+### 3.1 LM Studio client — the integration core
+
+Primary surface is the **v1 REST API** (verified live against a local instance):
+
+| Need | Call |
+|---|---|
+| List models + **vision flag** | `GET /api/v1/models` → `capabilities.vision === true` |
+| Load exactly one model | `POST /api/v1/models/load` |
+| Unload before next model | `POST /api/v1/models/unload` |
+| Download a model | `POST /api/v1/models/download` |
+| Download progress | `GET /api/v1/models/download/status` (polled → re-broadcast over SSE) |
+| Inference | `POST /api/v1/chat` (or OpenAI-compatible `/v1/chat/completions` with `image_url` data-URI) |
+| VRAM estimate | `lms load --estimate-only <key>` (CLI, 0.3.27+) |
+| Delete model | `lms` CLI / filesystem removal under `~/.lmstudio/models/` — **requires confirm dialog**, and the model stays in the catalog as re-downloadable |
+
+**Server bootstrap:** if `:1234` is unreachable, backend runs `lms server start` and retries with backoff. If LM Studio isn't installed at all, the UI shows an actionable setup card rather than a stack trace.
+
+**Fallback ladder:** v1 REST → v0 REST (`type === "vlm"`) → `lms` CLI. Recorded per-request so the report can state which path produced the data.
+
+### 3.2 Hardware probe & Fit Estimator (requirement #12)
+
+Probe: GPU name, total/free VRAM, driver, compute capability, CUDA runtime in LM Studio, system RAM, free disk, ffmpeg presence.
+
+Estimate for a given `model × quant × context`:
+```
+required_vram ≈ weights_bytes
+              + kv_cache(ctx_len, n_layers, n_kv_heads, head_dim, kv_bits)
+              + vision_encoder_overhead
+              + runtime_overhead (~800 MB)
+```
+Cross-checked against `lms load --estimate-only`. Verdict:
+
+- **GREEN** — fits in free VRAM with ≥10% headroom → full GPU offload
+- **AMBER** — needs partial CPU offload → runs, but flagged *"est. 6–20× slower"*
+- **RED** — exceeds VRAM + RAM → blocked with an explanation and a suggested smaller quant
+
+Shown **before download** (with disk-space check) and **before every run**. On a 16 GB card with 96 GB of system RAM, ≤14 B at Q4 is comfortably GREEN — the plan targets that band.
+
+### 3.3 Run Orchestrator — strict sequencing (requirement #12)
+
+A **single process-wide async lock**. Two models are never resident simultaneously.
+
+```
+QUEUED → PREFLIGHT(fit check, dataset hash, LM Studio health)
+       → LOAD(baseline) → WARMUP(1 discarded sample)
+       → INFER(N samples) → UNLOAD(baseline) → verify VRAM released
+       → LOAD(candidate) → WARMUP → INFER(N) → UNLOAD
+       → SCORE → DIFF → REPORT → DONE
+```
+
+- **Warm-up sample** is discarded so first-token latency doesn't poison timing metrics.
+- **Identical inputs**: images normalized once by ffmpeg to a canonical resolution/format and cached by content hash, so both models receive byte-identical bytes. Fairness is a first-class feature.
+- **Determinism**: `temperature=0`, fixed `seed`, fixed `max_tokens`, identical prompt template. All recorded in the Fingerprint.
+- **Resilience**: per-sample timeout, bounded retries, partial-run recovery, `POST /runs/{id}/cancel` that always unloads.
+- **Telemetry per sample**: TTFT, total latency, tokens in/out, tok/s, peak VRAM.
+
+### 3.4 Scorers (requirement #4)
+
+| Task Type | Scorer | Notes |
+|---|---|---|
+| `ocr_text` | Normalized exact match + CER | case/punct/whitespace normalization |
+| `doc_vqa` | **ANLS** (τ=0.5) | the DocVQA standard |
+| `chart_qa` | **Relaxed accuracy** (±5% numeric) | the ChartQA standard |
+| `counting` | Exact numeric + off-by-one diagnostic | |
+| `vqa_mcq` | Choice-letter accuracy | robust option extraction |
+| `vqa_open` | Normalized EM → **Judge** fallback | judge usage flagged in report |
+| `json_extract` | Field-level precision/recall/**F1** | schema-validated |
+| `caption` | CIDEr-lite + Judge | |
+| `grounding_bbox` | **IoU@0.5** | |
+
+Every Scorer is versioned (`scorer_version`) and feeds the Fingerprint, so changing a metric correctly invalidates cache.
+
+**Judge fairness rules:** one fixed judge model for both sides, order-randomized, never one of the two contenders, and every judged sample is visibly badged in the report.
+
+### 3.5 Comparison & Verdict
+
+Per Sample → **Transition**: `both_pass` / `both_fail` / `fixed` / `broke`.
+
+Overall Verdict uses a **bootstrap confidence interval on the score delta** (not a naive mean), so small datasets don't produce fake certainty:
+
+- `REGRESSION` — CI upper bound < 0
+- `IMPROVEMENT` — CI lower bound > 0
+- `NO CHANGE` — CI straddles 0 → reported as *"no statistically significant difference (n=120, 95% CI [-0.03, +0.05])"*
+
+That statistical honesty is the point: a benchmark that cannot report *no difference* will always find one.
+
+---
+
+## 4. Model Registry — good *and* bad models (requirement #2)
+
+`data/model_registry.yaml`, curated, each entry tagged with `era`, `family`, `publisher`, `quants[]`, `expected_vram`, `published_scores`, `license`, `notes`.
+
+**Three built-in comparison "storylines" one click away:**
+
+1. **Generational** — same family across versions
+   `Qwen2-VL-2B → Qwen2.5-VL-3B → Qwen3-VL-4B/8B` · expect **IMPROVEMENT**
+2. **Quantization degradation** — same weights, different precision
+   `Qwen3-VL-8B @ Q8_0 → Q4_K_M → IQ2_XXS` · expect **REGRESSION**
+   *(Research backing: the vision encoder is markedly more quantization-sensitive than the projector — this reliably produces real, explainable regressions on a 16 GB card.)*
+3. **Cross-vendor** — Google Gemma · Alibaba Qwen-VL · HF SmolVLM · Moondream · Mistral Pixtral · InternVL
+
+**Deliberately weak entries** (so regressions are demonstrable, not hypothetical): `LLaVA-1.5-7B` (2023-era), `SmolVLM-256M`, `bakLLaVA`. The UI labels them honestly — *"2023 baseline · included to demonstrate regression"* — never as recommendations.
+
+---
+
+## 5. Datasets (requirements #3, #10)
+
+Six bundled mini-datasets, ~80–150 Samples each — small enough that a full comparison finishes in minutes on a 4080, large enough for meaningful confidence intervals.
+
+| Dataset | Task Type | Scorer | Source |
+|---|---|---|---|
+| `docvqa-mini` | `doc_vqa` | ANLS | DocVQA val subset |
+| `chartqa-mini` | `chart_qa` | relaxed acc | ChartQA val subset |
+| `ocr-mini` | `ocr_text` | EM + CER | OCRBench-style |
+| `count-mini` | `counting` | numeric EM | CountBenchQA-style |
+| `realworld-mini` | `vqa_mcq` | accuracy | RealWorldQA subset |
+| **`invoice-extract-mini`** | `json_extract` | field F1 | **Ours — synthetic, MIT** |
+
+`invoice-extract-mini` is generated by a script in-repo (rendered invoices + perfect ground truth). It sidesteps all licensing friction, demonstrates dataset engineering, and mirrors real industrial document work.
+
+Every dataset ships a `manifest.yaml` (id, version, license, attribution, checksum) and a `samples.jsonl`. Licenses are surfaced as badges in the UI — no silent redistribution.
+
+**Custom import:** drop `images/` + `ground_truth.jsonl` → validated against the Sample schema with a clear error report.
+
+**ffmpeg role:** canonical normalization (resize/re-encode so both models see identical bytes) and frame extraction for an optional `video-frames-mini`.
+
+---
+
+## 6. Caching & re-runs (requirement #8)
+
+```
+fingerprint = sha256(
+    baseline_key@variant | candidate_key@variant |
+    dataset_id@version | prompt_template_version |
+    decode_params(temp, seed, max_tokens, ctx) |
+    scorer_version | image_normalization_version
+)
+```
+
+Flow: on the New Comparison screen, the fingerprint is computed **live as you pick options**. If a match exists, an inline banner appears *before* you press anything:
+
+> ⚡ **Cached result available** — run #2, 2026-07-28, Verdict: REGRESSION (−7.2 pts)
+> **[ View instantly ]**  ·  **[ Re-run anyway ]**
+
+Re-runs never overwrite: each gets `run_seq`, and the report offers a **run-to-run diff** — which doubles as a non-determinism check (re-run the *same* model against itself to measure baseline flakiness before trusting any small delta).
+
+---
+
+## 7. Report, export & simulated cloud upload (requirement #7)
+
+The **Comparison Report** is generated as a **single self-contained `.html`** — inlined CSS/JS, base64 thumbnails, zero network calls — so it opens anywhere, forever. Also exported as JSON, CSV, and (optional) PDF.
+
+Contents:
+1. **Verdict header** — IMPROVEMENT / REGRESSION / NO CHANGE + delta + confidence interval
+2. **Regression Matrix** — the 2×2 of Transitions
+3. **Scorecards** — side-by-side per metric, with delta bars
+4. **Performance** — TTFT, tok/s, total wall-clock, peak VRAM
+5. **Sample Explorer** — image · Ground Truth · Baseline answer · Candidate answer · both scores · Transition badge; filterable to **regressions only**
+6. **Provenance** — full Fingerprint, model versions/quants, dataset version + license, decode params, hardware, LM Studio + runtime versions, timestamps
+
+**Simulated cloud upload:** a prominent **"Upload to Cloud"** button writes to `artifacts/cloud/` using a realistic versioned object key —
+`s3://visiondiff-reports/{comparison_id}/v{n}/report.html` — with a staged progress bar, simulated latency, generated ETag, and a copyable "presigned URL" that opens the local file. Clearly labeled **SIMULATED** in the UI. The key layout, ETag and expiry follow S3's own conventions, and the code is structured so a real `boto3` backend is a ~30-line adapter swap.
+
+---
+
+## 8. Setup & DX (requirement #11)
+
+- **`setup.bat`** — verifies Python 3.12 / Node 20 / LM Studio / CUDA / ffmpeg, creates the venv with `uv`, installs backend + frontend deps, runs migrations, fetches mini-datasets, writes `.env`, prints a readiness table with ✅/❌ per dependency.
+- **`start.bat`** — ensures `lms server start`, launches uvicorn + vite, waits for health, opens the browser.
+- **`stop.bat`** — clean shutdown, unloads any resident model.
+- **`README.md`** — hero GIF, mermaid architecture diagram, the glossary from §1, one-click quickstart, hardware guidance table, troubleshooting, and an honest limitations section.
+- **CI** (GitHub Actions) — ruff + mypy + pytest with LM Studio mocked, so the badge is green on a GPU-less runner.
+
+---
+
+## 9. Milestones
+
+| # | Milestone | Deliverable | Est. |
+|---|---|---|---|
+| **M0** | Foundation ✅ **done** | Backend skeleton, glossary locked, 7-table schema, LM Studio client + CLI adapter, health/ready, 36 tests, ruff + mypy strict clean | 1 |
+| **M1** | Model Catalog ✅ **done** | Vision filtering, NVML probe, Fit Estimator, guarded delete, React shell + Models page, setup/start/stop scripts | 2–3 |
+| **M2** | Datasets | Registry, loader, ffmpeg normalization, 6 mini-datasets, gallery UI, custom import | 2 |
+| **M3** | Runner | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume | 3 |
+| **M4** | Comparison | Differ, Verdict + bootstrap CI, Regression Matrix, Sample Explorer | 2–3 |
+| **M5** | Reporting | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
+| **M6** | Polish | README, GIF, setup/start `.bat`, seeded demo data, accessibility, final QA | 2 |
+
+*(Units are working sessions, not calendar days.)* **M1 + M3 are the load-bearing ones** — build them properly even if M6 gets trimmed.
+
+---
+
+## 10. Risks & mitigations
+
+| Risk | Mitigation |
+|---|---|
+| LM Studio API drift | Version-pinned client + v0/CLI fallback ladder + contract tests |
+| VRAM leak between models | Explicit unload + post-unload VRAM verification + retry-with-backoff |
+| Dataset licensing | Bundle only permissive subsets w/ attribution; ship our own MIT synthetic set |
+| Small-n false verdicts | Bootstrap CI + explicit NO CHANGE verdict + self-consistency check |
+| Judge bias | Fixed judge, order randomization, judged samples badged |
+| Scope creep | M1/M3 protected; grounding/video/multi-model are explicitly post-v1 |
+
+---
+
+## 11. Explicitly out of scope for v1
+
+Multi-model (>2) tournaments · cloud/hosted inference providers · fine-tuning · true S3 upload · auth/multi-user · Linux/macOS setup scripts (documented manually) · public leaderboard.
+
+---
+
+## Sources consulted
+
+- LM Studio REST API — <https://lmstudio.ai/docs/api/endpoints/rest>, <https://lmstudio.ai/docs/developer/rest/endpoints>
+- LM Studio API changelog — <https://lmstudio.ai/docs/app/api-changelog>
+- VLMEvalKit (terminology/architecture reference) — <https://github.com/open-compass/VLMEvalKit>
+- VLM evaluation metrics — <https://learnopencv.com/vlm-evaluation-metrics/>
+- Quantized VLM degradation study — <https://arxiv.org/html/2603.26770v1>
+- Qwen3-VL technical report — <https://arxiv.org/pdf/2511.21631>
+- SmolVLM — <https://arxiv.org/html/2504.05299v1>
+- MLLM-as-a-Judge — <https://arxiv.org/pdf/2402.04788>
+- Live probe of `GET /api/v1/models` on this machine (2026-08-03)

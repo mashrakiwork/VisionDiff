@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.tsbuildinfo
+*.log
+*.local
+
+# Environment
+.env
+.env.local
+
+# VisionDiff runtime data
+artifacts/
+data/datasets/*/images/
+data/datasets/*/samples.jsonl
+*.db
+*.db-journal
+*.sqlite3
+.cache/
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

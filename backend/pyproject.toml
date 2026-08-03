@@ -1,0 +1,99 @@
+[project]
+name = "visiondiff"
+version = "0.1.0"
+description = "VisionDiff — local vision-language model comparison and regression testing via LM Studio."
+# No `readme` field: the project README lives at the repository root, outside this
+# package directory, and hatchling cannot reference a path above itself.
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "httpx>=0.28",
+    "sse-starlette>=2.2",
+    "structlog>=24.4",
+    "psutil>=6.1",
+    "nvidia-ml-py>=12.560",
+    "pillow>=11.0",
+    "python-multipart>=0.0.20",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+postgres = ["asyncpg>=0.30"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "pytest-cov>=6.0",
+    "respx>=0.22",
+    "ruff>=0.9",
+    "mypy>=1.14",
+    "types-pyyaml>=6.0",
+    "types-psutil>=6.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+# --- Tooling -----------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "BLE",       # blind except — must be justified with an explicit noqa
+    "A",         # builtins shadowing
+    "C4",        # comprehensions
+    "SIM",       # simplify
+    "TID",       # tidy imports
+    "RUF",       # ruff-specific
+]
+ignore = ["B008"]  # FastAPI's Depends() in defaults is idiomatic.
+
+[tool.ruff.lint.isort]
+# Without this, `app` is treated as third-party inside tests/ and import groups
+# end up ordered differently in tests than in the application itself.
+known-first-party = ["app"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+# Tests reach into private helpers deliberately: the path-containment guards in
+# app.lmstudio.cli are the security boundary and must be tested directly.
+"tests/test_cli_safety.py" = ["SLF001"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+disallow_untyped_decorators = false  # FastAPI/SQLAlchemy decorators are untyped.
+
+[[tool.mypy.overrides]]
+module = ["pynvml.*", "sse_starlette.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q --strict-markers"

@@ -1,0 +1,142 @@
+import { useQuery } from "@tanstack/react-query";
+import { Cpu, HardDrive, MemoryStick, Zap } from "lucide-react";
+import { getHardware } from "@/lib/api";
+
+/**
+ * Live hardware strip.
+ *
+ * Every capacity reads the same way — "N GB free / TOTAL" with a fill bar for the
+ * used portion. Mixing "free" and "used" between rows made the numbers impossible
+ * to scan and, worse, easy to misread: "80.3 / 95.1 GB" looks like 80 GB in use on
+ * a machine that is nearly idle.
+ *
+ * Free is the right convention here because every one of these numbers exists to
+ * answer the same question: will the next model fit?
+ */
+export function HardwareBar() {
+  const { data, isLoading } = useQuery({
+    queryKey: ["hardware"],
+    queryFn: getHardware,
+    refetchInterval: 4000,
+  });
+
+  if (isLoading || !data) {
+    return <div className="h-16 animate-pulse rounded-lg bg-surface-1" />;
+  }
+
+  const gpu = data.gpus[0];
+
+  return (
+    <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border border-surface-2 bg-surface-1 px-4 py-3">
+      {gpu ? (
+        <Resource
+          icon={Zap}
+          label={gpu.name}
+          freeGb={gpu.free_vram_gb}
+          totalGb={gpu.total_vram_gb}
+          emphasis
+        />
+      ) : (
+        <div className="flex items-center gap-2 text-sm text-[var(--color-neutral)]">
+          <Zap size={16} />
+          <span>No NVIDIA GPU detected — {data.nvml_error || "CPU only"}</span>
+        </div>
+      )}
+
+      <Resource
+        icon={MemoryStick}
+        label="RAM"
+        freeGb={data.available_ram_gb}
+        totalGb={data.total_ram_gb}
+      />
+      <Resource
+        icon={HardDrive}
+        label="Disk"
+        freeGb={data.free_disk_gb}
+        totalGb={data.total_disk_gb}
+      />
+
+      <div className="flex items-center gap-2 text-xs">
+        <Cpu size={14} className="text-ink-3" />
+        <span className="text-ink-2">{data.cpu_name.replace(/\s+\d+-Core Processor/, "")}</span>
+        <span className="tnum text-ink-3">{data.cpu_physical_cores}c</span>
+      </div>
+
+      {gpu && (
+        <span className="rounded bg-surface-2 px-2 py-1 font-mono text-[11px] text-ink-3">
+          CUDA {gpu.compute_capability} · {gpu.driver_version}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One capacity readout, rendered as:
+ *
+ *     14.1 / 95.1 GB (15%)  free: 81.0 GB
+ *
+ * Used leads because it is what the fill bar shows, the percentage makes the bar
+ * readable as a number, and free trails as the derived detail. Identical for
+ * every resource — the previous mix of "free" on some rows and "used" on others
+ * was impossible to scan.
+ *
+ * `emphasis` widens the GPU, the constraint that actually decides what can run.
+ */
+function Resource({
+  icon: Icon,
+  label,
+  freeGb,
+  totalGb,
+  emphasis = false,
+}: {
+  icon: typeof Zap;
+  label: string;
+  freeGb: number;
+  totalGb: number;
+  emphasis?: boolean;
+}) {
+  const usedGb = Math.max(totalGb - freeGb, 0);
+  const usedFraction = totalGb > 0 ? usedGb / totalGb : 0;
+
+  return (
+    <div className={emphasis ? "flex min-w-[330px] flex-1 items-center gap-3" : "min-w-[230px]"}>
+      {emphasis && <Icon size={16} className="shrink-0 text-[var(--color-accent)]" />}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-3">
+          <span
+            className={`truncate ${
+              emphasis
+                ? "text-sm font-medium text-ink-0"
+                : "flex items-center gap-1.5 text-xs text-ink-2"
+            }`}
+            title={label}
+          >
+            {!emphasis && <Icon size={13} className="shrink-0 text-ink-3" />}
+            {label}
+          </span>
+          <span className="tnum shrink-0 text-xs text-ink-1">
+            {formatGb(usedGb)} / {formatGb(totalGb)} GB
+            <span className="text-ink-2"> ({Math.round(usedFraction * 100)}%)</span>
+            <span className="text-ink-3"> free: {formatGb(freeGb)} GB</span>
+          </span>
+        </div>
+        <div
+          className={`${emphasis ? "mt-1.5 h-1.5" : "mt-1 h-1"} overflow-hidden rounded-full bg-surface-3`}
+        >
+          <div
+            className={`h-full rounded-full transition-[width] duration-500 ${
+              emphasis ? "bg-[var(--color-accent)]" : "bg-ink-3"
+            }`}
+            style={{ width: `${Math.min(usedFraction * 100, 100)}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** One decimal, dropped past 1000 GB where a tenth is noise. Unit added by caller. */
+function formatGb(value: number): string {
+  return value >= 1000 ? value.toFixed(0) : value.toFixed(1);
+}

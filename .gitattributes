@@ -1,0 +1,10 @@
+# Normalise line endings so diffs stay clean across machines.
+* text=auto eol=lf
+
+# Windows scripts must keep CRLF or cmd.exe can mis-parse them.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Lockfiles are generated; collapse them in diffs and reviews.
+uv.lock linguist-generated=true
+package-lock.json linguist-generated=true
