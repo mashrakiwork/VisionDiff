@@ -208,3 +208,124 @@ export const startDownload = (key: string, sizeBytes = 0) =>
 // There is no download-progress call: LM Studio's documented status endpoint
 // 404s on the shipping build. Completion is detected by the Model appearing in
 // the installed catalog.
+
+// --- datasets ----------------------------------------------------------------
+
+/** Mirrors `app.core.glossary.TaskType`. */
+export type TaskType =
+  | "ocr_text"
+  | "doc_vqa"
+  | "chart_qa"
+  | "counting"
+  | "vqa_mcq"
+  | "vqa_open"
+  | "caption"
+  | "json_extract"
+  | "grounding_bbox";
+
+/** Labels for Task Types. The values themselves are the canonical vocabulary. */
+export const TASK_TYPE_LABELS: Record<TaskType, string> = {
+  ocr_text: "OCR",
+  doc_vqa: "Document Q&A",
+  chart_qa: "Chart Q&A",
+  counting: "Counting",
+  vqa_mcq: "Multiple choice",
+  vqa_open: "Open Q&A",
+  caption: "Caption",
+  json_extract: "JSON extraction",
+  grounding_bbox: "Grounding",
+};
+
+export interface Dataset {
+  slug: string;
+  version: string;
+  name: string;
+  description: string;
+  task_types: string[];
+  sample_count: number;
+  license_name: string;
+  license_url: string;
+  attribution: string;
+  source_url: string;
+  /** SHA-256 over the manifest and every Sample. Part of every Run Fingerprint. */
+  content_hash: string;
+  is_builtin: boolean;
+  thumbnail: string;
+}
+
+export interface DatasetList {
+  datasets: Dataset[];
+  total_samples: number;
+  /** Directory name → why it could not be loaded. Shown, never swallowed. */
+  rejected: Record<string, string>;
+}
+
+export interface DatasetSample {
+  sample_id: string;
+  ordinal: number;
+  task_type: string;
+  prompt: string;
+  images: string[];
+  ground_truth: unknown;
+  choices: string[] | null;
+  tags: string[];
+  difficulty: string;
+}
+
+export interface SampleList {
+  slug: string;
+  samples: DatasetSample[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export const getDatasets = () => request<DatasetList>("/datasets");
+
+export const syncDatasets = () => request<DatasetList>("/datasets/sync", { method: "POST" });
+
+export const getSamples = (
+  slug: string,
+  params: { offset?: number; limit?: number; difficulty?: string; taskType?: string } = {},
+) => {
+  const query = new URLSearchParams();
+  if (params.offset) query.set("offset", String(params.offset));
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.difficulty) query.set("difficulty", params.difficulty);
+  if (params.taskType) query.set("task_type", params.taskType);
+  const suffix = query.toString() ? `?${query}` : "";
+  return request<SampleList>(`/datasets/${slug}/samples${suffix}`);
+};
+
+/** Image URL for a Sample. Served by the API, not as a static mount. */
+export const sampleImageUrl = (slug: string, path: string) =>
+  `${BASE}/datasets/${slug}/image?path=${encodeURIComponent(path)}`;
+
+export interface ImportRequest {
+  path: string;
+  slug: string;
+  name?: string;
+  description?: string;
+  license_name?: string;
+  license_url?: string;
+  attribution?: string;
+}
+
+export interface ImportReport {
+  slug: string;
+  source: string;
+  ok: boolean;
+  valid_samples: number;
+  task_types: string[];
+  errors: { line: number; message: string }[];
+  error_count: number;
+  warnings: string[];
+  total_image_mb: number;
+  imported: boolean;
+}
+
+export const validateImport = (body: ImportRequest) =>
+  request<ImportReport>("/datasets/validate", { method: "POST", body: JSON.stringify(body) });
+
+export const importDataset = (body: ImportRequest) =>
+  request<ImportReport>("/datasets/import", { method: "POST", body: JSON.stringify(body) });

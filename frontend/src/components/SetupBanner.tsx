@@ -22,7 +22,7 @@ export function SetupBanner() {
   if (failing.length === 0) {
     return (
       <div className="flex items-center gap-2 rounded-lg border border-[var(--color-improve-soft)] bg-[var(--color-improve-soft)]/15 px-3 py-2 text-xs text-[var(--color-improve)]">
-        <CheckCircle2 size={14} />
+        <CheckCircle2 size="0.875rem" />
         <span>All dependencies ready</span>
         <span className="text-ink-3">· {data.dependencies.map((d) => d.name).join(" · ")}</span>
       </div>
@@ -32,7 +32,7 @@ export function SetupBanner() {
   return (
     <div className="rounded-lg border border-[var(--color-neutral-soft)] bg-[var(--color-neutral-soft)]/15 px-4 py-3">
       <div className="mb-2 flex items-center gap-2 text-sm font-medium text-[var(--color-neutral)]">
-        <AlertCircle size={15} />
+        <AlertCircle size="0.9375rem" />
         <span>
           {failing.length} {failing.length === 1 ? "dependency needs" : "dependencies need"}{" "}
           attention

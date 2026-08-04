@@ -38,7 +38,7 @@ export function HardwareBar() {
         />
       ) : (
         <div className="flex items-center gap-2 text-sm text-[var(--color-neutral)]">
-          <Zap size={16} />
+          <Zap size="1rem" />
           <span>No NVIDIA GPU detected — {data.nvml_error || "CPU only"}</span>
         </div>
       )}
@@ -57,13 +57,13 @@ export function HardwareBar() {
       />
 
       <div className="flex items-center gap-2 text-xs">
-        <Cpu size={14} className="text-ink-3" />
+        <Cpu size="0.875rem" className="text-ink-3" />
         <span className="text-ink-2">{data.cpu_name.replace(/\s+\d+-Core Processor/, "")}</span>
         <span className="tnum text-ink-3">{data.cpu_physical_cores}c</span>
       </div>
 
       {gpu && (
-        <span className="rounded bg-surface-2 px-2 py-1 font-mono text-[11px] text-ink-3">
+        <span className="rounded bg-surface-2 px-2 py-1 font-mono text-[0.6875rem] text-ink-3">
           CUDA {gpu.compute_capability} · {gpu.driver_version}
         </span>
       )}
@@ -100,8 +100,12 @@ function Resource({
   const usedFraction = totalGb > 0 ? usedGb / totalGb : 0;
 
   return (
-    <div className={emphasis ? "flex min-w-[330px] flex-1 items-center gap-3" : "min-w-[230px]"}>
-      {emphasis && <Icon size={16} className="shrink-0 text-[var(--color-accent)]" />}
+    <div
+      className={
+        emphasis ? "flex min-w-[20.625rem] flex-1 items-center gap-3" : "min-w-[14.375rem]"
+      }
+    >
+      {emphasis && <Icon size="1rem" className="shrink-0 text-[var(--color-accent)]" />}
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-3">
           <span
@@ -112,7 +116,7 @@ function Resource({
             }`}
             title={label}
           >
-            {!emphasis && <Icon size={13} className="shrink-0 text-ink-3" />}
+            {!emphasis && <Icon size="0.8125rem" className="shrink-0 text-ink-3" />}
             {label}
           </span>
           <span className="tnum shrink-0 text-xs text-ink-1">

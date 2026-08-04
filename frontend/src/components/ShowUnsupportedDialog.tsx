@@ -26,14 +26,17 @@ export function ShowUnsupportedDialog({
       >
         <header className="flex items-start justify-between border-b border-surface-2 px-5 py-4">
           <div className="flex gap-3">
-            <AlertTriangle size={19} className="mt-0.5 shrink-0 text-[var(--color-neutral)]" />
+            <AlertTriangle
+              size="1.1875rem"
+              className="mt-0.5 shrink-0 text-[var(--color-neutral)]"
+            />
             <h2 className="text-sm font-semibold text-ink-0">Show models VisionDiff can't use?</h2>
           </div>
           <button
             onClick={onCancel}
             className="rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-0"
           >
-            <X size={16} />
+            <X size="1rem" />
           </button>
         </header>
 

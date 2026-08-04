@@ -102,7 +102,7 @@ export function ModelsPage({
                   : "bg-surface-2 text-ink-1 hover:bg-surface-3"
               }`}
             >
-              <Eye size={14} />
+              <Eye size="0.875rem" />
               Vision only
             </button>
           )}
@@ -113,9 +113,9 @@ export function ModelsPage({
             className="inline-flex items-center gap-2 rounded-md bg-surface-2 px-3 py-1.5 text-sm text-ink-1 hover:bg-surface-3 disabled:opacity-50"
           >
             {unload.isPending ? (
-              <Loader2 size={14} className="animate-spin" />
+              <Loader2 size="0.875rem" className="animate-spin" />
             ) : (
-              <PowerOff size={14} />
+              <PowerOff size="0.875rem" />
             )}
             Unload all
           </button>
@@ -124,19 +124,19 @@ export function ModelsPage({
             className="rounded-md bg-surface-2 p-1.5 text-ink-1 hover:bg-surface-3"
             title="Refresh"
           >
-            <RefreshCw size={14} className={isFetching ? "animate-spin" : ""} />
+            <RefreshCw size="0.875rem" className={isFetching ? "animate-spin" : ""} />
           </button>
         </div>
       </header>
 
       <div className="flex gap-1 border-b border-surface-2">
         <TabButton active={tab === "installed"} onClick={() => setTab("installed")}>
-          <HardDrive size={14} />
+          <HardDrive size="0.875rem" />
           On disk
           {data && <Count>{data.installed.length}</Count>}
         </TabButton>
         <TabButton active={tab === "available"} onClick={() => setTab("available")}>
-          <Download size={14} />
+          <Download size="0.875rem" />
           Available to download
           {data && <Count>{data.available.length}</Count>}
         </TabButton>
@@ -144,7 +144,7 @@ export function ModelsPage({
 
       {data?.degraded && (
         <div className="flex items-center gap-2 rounded-lg border border-[var(--color-neutral-soft)] bg-[var(--color-neutral-soft)]/15 px-3 py-2 text-xs text-[var(--color-neutral)]">
-          <AlertCircle size={14} />
+          <AlertCircle size="0.875rem" />
           Catalog read from the <code className="font-mono">lms</code> CLI because the LM Studio
           server was unreachable. Vision detection is still accurate; load state is not.
         </div>
@@ -176,7 +176,7 @@ export function ModelsPage({
       )}
 
       {isLoading && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))] gap-3">
           {[0, 1, 2, 3].map((index) => (
             <div key={index} className="h-48 animate-pulse rounded-xl bg-surface-1" />
           ))}
@@ -202,7 +202,7 @@ export function ModelsPage({
       )}
 
       {models.length > 0 && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-3">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))] gap-3">
           {[...models]
             .sort((a, b) => Number(b.is_vision) - Number(a.is_vision))
             .map((model) => (
@@ -267,7 +267,7 @@ function TabButton({
 
 function Count({ children }: { children: React.ReactNode }) {
   return (
-    <span className="tnum rounded bg-surface-2 px-1.5 py-0.5 text-[10px] text-ink-2">
+    <span className="tnum rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] text-ink-2">
       {children}
     </span>
   );

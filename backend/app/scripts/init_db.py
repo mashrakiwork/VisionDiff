@@ -2,9 +2,15 @@
 
 Run as ``uv run python -m app.scripts.init_db``.
 
-Uses ``create_all`` rather than Alembic while the schema is still moving. Alembic
-is configured and takes over at M2, once Datasets start being persisted and
-throwing the database away stops being acceptable.
+Uses ``create_all`` rather than Alembic while the schema is still moving: M3, M4
+and M5 each add columns, and a migration per edit would be ceremony over a database that
+can be thrown away and rebuilt in a second. Alembic is a declared dependency but
+is deliberately **not** wired up yet — it takes over once the schema settles, at
+which point losing the database stops being acceptable.
+
+Datasets are safe to rebuild this way because disk is their source of truth: the
+database is an index over ``data/datasets/``, and ``app.datasets.loader``
+reconstructs it on startup.
 """
 
 from __future__ import annotations

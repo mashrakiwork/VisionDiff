@@ -75,6 +75,16 @@ if errorlevel 1 (
   echo   Database initialisation failed.
   exit /b 1
 )
+
+:: Deterministic from a fixed seed, so this is idempotent - an existing dataset
+:: that still verifies is left alone.
+echo   Generating bundled datasets...
+call uv run python -m app.scripts.generate_datasets
+if errorlevel 1 (
+  popd
+  echo   Dataset generation failed.
+  exit /b 1
+)
 popd
 
 :: --- frontend ---------------------------------------------------------------

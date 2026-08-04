@@ -25,15 +25,20 @@ dist-ssr/
 
 # VisionDiff runtime data
 artifacts/
-data/datasets/*/images/
-data/datasets/*/samples.jsonl
+
+# Datasets are generated, not committed. The images are a deterministic function
+# of a seed, so checking them in would put a cache in version control: hundreds of
+# binary files, unreadable diffs, and a regeneration needed anyway whenever a
+# generator changes. setup.bat builds them; data/datasets/README.md explains.
+data/datasets/*/
 *.db
 *.db-journal
 *.sqlite3
 .cache/
 
-# Editors / OS
+# Editors / OS / agent tooling
 .vscode/
 .idea/
+.claude/
 Thumbs.db
 desktop.ini

@@ -30,6 +30,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         database=settings.database_url.split("://", 1)[0],
         lmstudio=settings.lmstudio_url,
     )
+
+    # Datasets live on disk and are indexed in the database. Reconciling at boot
+    # means a Dataset generated or dropped in while the server was down is
+    # available immediately, rather than on whoever happens to open the gallery.
+    from app.datasets.loader import sync_on_startup
+
+    await sync_on_startup()
+
     yield
     # A Model left resident after shutdown would hold VRAM hostage until the user
     # noticed, so the runner's cleanup is given a chance to run before teardown.

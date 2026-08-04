@@ -8,10 +8,17 @@ import { useCallback, useEffect, useState } from "react";
  * browser's back and forward buttons work, and makes a view linkable — none of
  * which is true when navigation lives in component state.
  *
- * Hand-rolled rather than pulling in a router: the whole surface is one page id
- * plus one optional section, and a dependency would be more code than this.
+ * Hand-rolled rather than pulling in a router: the whole surface is one page id,
+ * one optional section and a handful of parameters, and a dependency would be
+ * more code than this.
  *
- * Format: `#/models`, `#/models/available`
+ * Format: `#/models`, `#/models/available`,
+ * `#/datasets/ocr-mini?difficulty=hard&page=3&sample=ocr-0042`
+ *
+ * **Location, not preference.** What is on screen goes in the URL; how you like
+ * it arranged does not. A link to a sample should open that sample, and should
+ * not also impose the sender's grid size on the recipient — see
+ * `lib/preferences.ts`.
  */
 
 export const PAGES = ["models", "datasets", "compare", "history"] as const;
@@ -24,32 +31,69 @@ export interface Route {
   page: Page;
   /** Page-specific sub-view. Validated by the consuming page, not here. */
   section: string;
+  /** Query parameters after the path. Empty values are never stored. */
+  params: Record<string, string>;
 }
 
-const DEFAULT_ROUTE: Route = { page: "models", section: "" };
+/** A patch over {@link Route.params}: `undefined` removes a key. */
+export type ParamPatch = Record<string, string | undefined>;
+
+export interface NavigateOptions {
+  /**
+   * Overwrite the current history entry instead of adding one.
+   *
+   * Used for changes within a view that should not each cost a press of the back
+   * button — stepping through samples in the lightbox, for instance, where
+   * pushing would bury the page you came from under twenty entries.
+   */
+  replace?: boolean;
+}
+
+const DEFAULT_ROUTE: Route = { page: "models", section: "", params: {} };
 
 export function parseHash(hash: string): Route {
-  const [rawPage, rawSection] = hash
-    .replace(/^#\/?/, "")
-    .split("/")
-    .map((part) => decodeURIComponent(part ?? ""));
+  const withoutPrefix = hash.replace(/^#\/?/, "");
+  const queryStart = withoutPrefix.indexOf("?");
+  const pathPart = queryStart === -1 ? withoutPrefix : withoutPrefix.slice(0, queryStart);
+  const queryPart = queryStart === -1 ? "" : withoutPrefix.slice(queryStart + 1);
+
+  const [rawPage, rawSection] = pathPart.split("/").map((part) => decodeURIComponent(part ?? ""));
 
   const page = PAGES.find((candidate) => candidate === rawPage);
   // An unknown page falls back to the default rather than rendering nothing —
   // a stale or hand-edited URL should never produce a blank screen.
   if (!page) return DEFAULT_ROUTE;
 
-  return { page, section: rawSection || "" };
+  const params: Record<string, string> = {};
+  for (const [key, value] of new URLSearchParams(queryPart)) {
+    if (value) params[key] = value;
+  }
+
+  return { page, section: rawSection || "", params };
 }
 
-export function buildHash({ page, section }: Route): string {
-  return section ? `#/${page}/${section}` : `#/${page}`;
+export function buildHash({ page, section, params }: Route): string {
+  const path = section ? `#/${page}/${section}` : `#/${page}`;
+
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value) query.set(key, value);
+  }
+  // Sorted so the same state always produces the same string, and a no-op
+  // navigation is detectable by string comparison.
+  query.sort();
+
+  const suffix = query.toString();
+  return suffix ? `${path}?${suffix}` : path;
 }
 
 /** Read the current route and navigate, staying in sync with browser history. */
 export function useRoute(): {
   route: Route;
-  navigate: (next: Partial<Route>) => void;
+  navigate: (
+    next: Partial<Omit<Route, "params">> & { params?: ParamPatch },
+    options?: NavigateOptions,
+  ) => void;
 } {
   const [route, setRoute] = useState<Route>(() => parseHash(window.location.hash));
 
@@ -68,24 +112,47 @@ export function useRoute(): {
     }
   }, []);
 
-  const navigate = useCallback((next: Partial<Route>) => {
-    const current = parseHash(window.location.hash);
-    // Changing page clears the section: a section is only meaningful within the
-    // page that defines it.
-    const merged: Route = {
-      page: next.page ?? current.page,
-      section:
-        next.page && next.page !== current.page
-          ? (next.section ?? "")
-          : (next.section ?? current.section),
-    };
+  const navigate = useCallback(
+    (
+      next: Partial<Omit<Route, "params">> & { params?: ParamPatch },
+      options: NavigateOptions = {},
+    ) => {
+      const current = parseHash(window.location.hash);
 
-    const hash = buildHash(merged);
-    if (hash === window.location.hash) return;
+      // Changing page clears the section: a section is only meaningful within the
+      // page that defines it.
+      const nextPage = next.page ?? current.page;
+      const pageChanged = next.page !== undefined && next.page !== current.page;
+      const nextSection = pageChanged ? (next.section ?? "") : (next.section ?? current.section);
+      const sectionChanged = nextSection !== current.section;
 
-    window.location.hash = hash;
-    setRoute(merged);
-  }, []);
+      // Parameters belong to the view that set them. Moving to another dataset
+      // carrying `page=3&sample=ocr-0042` would ask for a sample that is not
+      // there, so a move resets them unless the caller says otherwise.
+      const base = pageChanged || sectionChanged ? {} : current.params;
+      const merged: Record<string, string> = { ...base };
+      for (const [key, value] of Object.entries(next.params ?? {})) {
+        if (value) merged[key] = value;
+        else delete merged[key];
+      }
+
+      const target: Route = { page: nextPage, section: nextSection, params: merged };
+      const hash = buildHash(target);
+      if (hash === window.location.hash) return;
+
+      if (options.replace) {
+        window.history.replaceState(null, "", hash);
+        // replaceState fires no hashchange, so every other useRoute instance
+        // would keep rendering the old state without this.
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+        return;
+      }
+
+      window.location.hash = hash;
+      setRoute(target);
+    },
+    [],
+  );
 
   return { route, navigate };
 }

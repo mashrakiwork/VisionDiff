@@ -64,7 +64,7 @@ export function FitBadge({ fit }: { fit: FitEstimate | null }) {
       title={`${fit.detail}${suffix}\n\nEstimate source: ${fit.source} (confidence ${fit.confidence})`}
       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ${style.bg} ${style.text} ${style.ring}`}
     >
-      <Icon size={13} strokeWidth={2.5} />
+      <Icon size="0.8125rem" strokeWidth={2.5} />
       <span>{labelFor(fit)}</span>
       <span className="text-ink-3">·</span>
       <span className="tnum font-normal opacity-80">{fit.required_vram_gb} GB</span>

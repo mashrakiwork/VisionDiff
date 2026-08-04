@@ -43,7 +43,7 @@ export function DeleteModelDialog({ model, onClose }: { model: Model; onClose: (
       >
         <header className="flex items-start justify-between border-b border-surface-2 px-5 py-4">
           <div className="flex gap-3">
-            <AlertTriangle size={20} className="mt-0.5 shrink-0 text-[var(--color-regress)]" />
+            <AlertTriangle size="1.25rem" className="mt-0.5 shrink-0 text-[var(--color-regress)]" />
             <div>
               <h2 className="text-sm font-semibold text-ink-0">Delete model from disk</h2>
               <p className="mt-0.5 font-mono text-xs text-ink-2">{model.qualified_key}</p>
@@ -53,14 +53,14 @@ export function DeleteModelDialog({ model, onClose }: { model: Model; onClose: (
             onClick={onClose}
             className="rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-0"
           >
-            <X size={16} />
+            <X size="1rem" />
           </button>
         </header>
 
         <div className="space-y-3 px-5 py-4 text-sm">
           {isLoading && (
             <div className="flex items-center gap-2 text-ink-2">
-              <Loader2 size={14} className="animate-spin" />
+              <Loader2 size="0.875rem" className="animate-spin" />
               Resolving what would be removed…
             </div>
           )}
@@ -112,7 +112,7 @@ export function DeleteModelDialog({ model, onClose }: { model: Model; onClose: (
             disabled={!plan || mutation.isPending}
             className="inline-flex items-center gap-2 rounded-md bg-[var(--color-regress)] px-3 py-1.5 text-sm font-medium text-surface-0 disabled:opacity-40"
           >
-            {mutation.isPending && <Loader2 size={14} className="animate-spin" />}
+            {mutation.isPending && <Loader2 size="0.875rem" className="animate-spin" />}
             Delete {plan ? `${plan.size_gb} GB` : ""}
           </button>
         </footer>

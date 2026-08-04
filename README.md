@@ -28,6 +28,8 @@ Benchmarks are easy to write and easy to get wrong. These are the decisions that
 
 **Statistical honesty.** Verdicts come from a bootstrap confidence interval on the score delta, not a raw mean. On a 120-sample dataset a two-point difference is noise, and VisionDiff says so — `NO CHANGE (95% CI [-0.03, +0.05])` — rather than crowning a winner.
 
+**Ground truth that cannot drift.** Every dataset carries a SHA-256 over its manifest and every sample, image hashes included. It is verified on load and mixed into every run fingerprint, so editing an answer in place invalidates cached runs instead of quietly making two runs incomparable.
+
 **No opinions in the catalog.** The model registry carries facts only — parameters, download size, publisher, release year, licence. No tiers, rankings or quality labels. Which model is better on a given dataset is the question this tool exists to answer, so asserting it in a config file would both prejudge the result and go stale as models improve.
 
 **Vision only.** Accepting images is the entry criterion for the registry, so everything offered for download is eligible for a comparison. The installed list filters to vision by default, since a machine may hold models downloaded for unrelated work.
@@ -40,7 +42,7 @@ Benchmarks are easy to write and easy to get wrong. These are the decisions that
 |---|---|---|
 | **M0** | Foundation, glossary, schema, LM Studio client | ✅ done |
 | **M1** | Model catalog, hardware probe, Fit Estimator, download, guarded delete | ✅ done |
-| **M2** | Datasets: registry, loader, gallery, custom import | planned |
+| **M2** | Datasets: registry, loader, generators, gallery, custom import | ✅ done |
 | **M3** | Run orchestrator, SSE console, scorers | planned |
 | **M4** | Comparison, Verdict, Regression Matrix | planned |
 | **M5** | Report export, simulated cloud upload | planned |
@@ -55,9 +57,40 @@ Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors �
 - **Fit Estimate** — a per-model verdict of whether it will fit this machine: fits, tight, CPU offload, or too big.
 - **Download** — one click, locks while in progress, and flips to "on disk" when the model appears.
 - **Guarded delete** — shows the exact path and size first, and refuses models bundled with LM Studio.
-- **URL-backed navigation** — the page and tab live in the address bar, so refresh and the back button both behave.
+- **Dataset gallery** — four generated datasets, 460 samples. The sample browser shows every image next to its ground truth, in a grid whose columns and rows you set; clicking a sample opens it full size with arrow-key navigation, because checking an answer key means reading the small print on a rendered invoice.
+- **Custom import** — point at a directory of your own; every bad row is reported with its line number before anything is written.
+- **URL-backed navigation** — the page, tab, dataset, filter, results page and open sample all live in the address bar (`#/datasets/ocr-mini?difficulty=hard&page=2&sample=ocr-0044`), so a refresh returns you to the same screen, the back button closes what it opened, and a single sample is linkable. Layout preferences deliberately stay out of it: a link should carry where you are, not impose how you like it arranged.
 
 Comparisons themselves arrive in M3–M4.
+
+---
+
+## Datasets
+
+Four datasets ship, 460 samples in total, and all four are **generated in-repo from a fixed seed** rather than bundled as data.
+
+| Dataset | Task type | Samples | What it asks |
+|---|---|---|---|
+| `ocr-mini` | `ocr_text` | 120 | Transcribe a plate, label, price tag or sign |
+| `count-mini` | `counting` | 120 | Count one shape-and-colour among distractors |
+| `chart-read-mini` | `chart_qa` | 120 | Read a bar chart: lookup, argmax, difference, threshold |
+| `invoice-extract-mini` | `json_extract` | 100 | Pull five fields out of a rendered invoice as JSON |
+
+Generating rather than redistributing a subset of DocVQA or ChartQA is a deliberate choice:
+
+- **Ground truth is exact by construction.** The value is decided before the image is drawn, so there is no annotation noise to argue about when a model is marked wrong.
+- **Nothing is redistributed.** No licence to honour, no attribution to get wrong — the generator is MIT and so is its output.
+- **Reproducible anywhere.** Generation depends only on the seed and the font bundled with Pillow, never a system font and never a locale-dependent date format, so the same Python and Pillow versions produce the same content hash on any machine.
+
+The honest trade-off: synthetic documents are cleaner than photographed ones, so absolute scores here run higher than on a real-world benchmark. VisionDiff measures the *difference* between two models on identical inputs, and that is what these datasets are built to expose. Each one also mixes three difficulty bands — grain, rotation, uneven exposure, missing axis labels, more distractors — so a comparison can be broken down by how hard the sample was.
+
+`setup.bat` generates them. Directly:
+
+```bash
+cd backend && uv run python -m app.scripts.generate_datasets
+```
+
+**Importing your own** takes a directory holding `images/` and `ground_truth.jsonl`, one JSON object per line. Ground truth is validated against its task type — a `counting` answer must be an integer, a `json_extract` answer must be an object — and every invalid row is reported with its line number *before* anything is written. Images are copied in, so an imported dataset cannot change underneath a run recorded against it. Details in [`data/datasets/README.md`](data/datasets/README.md).
 
 ---
 
@@ -82,7 +115,7 @@ Developed against an RTX 4080 (16 GB VRAM). Models up to roughly 14B at Q4 fit c
 setup.bat
 ```
 
-Checks every dependency and prints a readiness table, installs backend and frontend packages, creates `.env`, and initialises the database.
+Checks every dependency and prints a readiness table, installs backend and frontend packages, creates `.env`, initialises the database, and generates the bundled datasets.
 
 ```bash
 start.bat
@@ -130,6 +163,8 @@ backend/app/
   db/              SQLAlchemy 2.0 async models (SQLite, or Postgres via env var)
   lmstudio/        REST v1 client, v0 + CLI fallback ladder, safe deletion
   hardware/        NVML probe, Fit Estimator
+  datasets/        schema, content-hashed registry, loader, ffmpeg media, importer
+  datasets/builtin/ deterministic generators for the four bundled Datasets
   runs/            sequential orchestrator (one model resident, ever)
   api/v1/          FastAPI routes
 ```
@@ -166,6 +201,8 @@ cd frontend && npm run check
 
 The test suite runs without LM Studio, without a GPU and without network access. The LM Studio fixtures are verbatim captures from a live instance, so a breaking API change fails the build loudly instead of quietly deciding nothing supports vision. The subprocess layer is exercised for real — using the Python interpreter rather than `lms` — because mocking above it once let a completely broken implementation pass the entire suite.
 
+Dataset tests write real directories and real images to a temporary path, then tamper with them: the point of that layer is noticing that what is on disk is not what the manifest says, and a mocked filesystem cannot be tampered with. Where ffmpeg is installed, image normalisation is invoked for real and skipped otherwise — a mocked ffmpeg would have asserted that a command we believed in was correct, and the first real invocation failed because the staging filename gave it no extension to choose a muxer from.
+
 ---
 
 ## A note on deletion
@@ -183,6 +220,4 @@ A model reported as a bare file directly in a models root has that root as its p
 
 ## License
 
-MIT.
-
-Bundled datasets retain their original licenses, shown in the UI and recorded in each dataset's manifest.
+MIT — including the bundled datasets, which are generated in-repo rather than redistributed. Every dataset's licence is recorded in its manifest and shown in the UI, so an imported one carries its own terms.

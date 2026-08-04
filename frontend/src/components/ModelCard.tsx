@@ -35,12 +35,12 @@ export function ModelCard({
           <h3 className="truncate text-sm font-semibold text-ink-0" title={model.display_name}>
             {model.display_name}
           </h3>
-          <p className="truncate font-mono text-[11px] text-ink-3" title={model.qualified_key}>
+          <p className="truncate font-mono text-[0.6875rem] text-ink-3" title={model.qualified_key}>
             {model.qualified_key}
           </p>
         </div>
         {model.is_loaded && (
-          <span className="shrink-0 rounded-full bg-[var(--color-accent-soft)]/40 px-2 py-0.5 text-[10px] font-medium text-[var(--color-accent)]">
+          <span className="shrink-0 rounded-full bg-[var(--color-accent-soft)]/40 px-2 py-0.5 text-[0.625rem] font-medium text-[var(--color-accent)]">
             LOADED
           </span>
         )}
@@ -54,10 +54,10 @@ export function ModelCard({
         )}
         {model.supports_tools && <Chip icon={Wrench} tone="muted" label="Tools" />}
         {model.quantization && <Chip icon={Box} tone="muted" label={model.quantization} />}
-        {model.released && <span className="text-[10px] text-ink-3">{model.released}</span>}
+        {model.released && <span className="text-[0.625rem] text-ink-3">{model.released}</span>}
       </div>
 
-      <dl className="grid grid-cols-3 gap-2 text-[11px]">
+      <dl className="grid grid-cols-3 gap-2 text-[0.6875rem]">
         <Field label="Params" value={model.params || "—"} />
         <Field label={model.is_downloaded ? "Size" : "Download"} value={`${model.size_gb} GB`} />
         <Field
@@ -81,7 +81,7 @@ export function ModelCard({
       </div>
 
       {model.is_downloaded && !model.is_vision && (
-        <p className="text-[10px] leading-tight text-ink-3">
+        <p className="text-[0.625rem] leading-tight text-ink-3">
           Not eligible for a Comparison — cannot accept images.
         </p>
       )}
@@ -93,7 +93,7 @@ export function ModelCard({
           <div className="h-1 w-full bg-surface-2">
             <div className="h-full w-1/3 animate-[slide_1.4s_ease-in-out_infinite] bg-[var(--color-accent)]" />
           </div>
-          <p className="bg-surface-2/60 px-4 py-1.5 text-[10px] text-ink-2">
+          <p className="bg-surface-2/60 px-4 py-1.5 text-[0.625rem] text-ink-2">
             Downloading — see LM Studio for progress
           </p>
         </div>
@@ -118,7 +118,7 @@ function DownloadButton({
   if (isDownloading) {
     return (
       <span className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-md bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-ink-2">
-        <Loader2 size={13} className="animate-spin" />
+        <Loader2 size="0.8125rem" className="animate-spin" />
         Downloading
       </span>
     );
@@ -129,7 +129,7 @@ function DownloadButton({
       onClick={onDownload}
       className="inline-flex items-center gap-1.5 rounded-md bg-[var(--color-accent-soft)]/40 px-2.5 py-1.5 text-xs font-medium text-[var(--color-accent)] hover:bg-[var(--color-accent-soft)]/60"
     >
-      <Download size={13} />
+      <Download size="0.8125rem" />
       Download
     </button>
   );
@@ -144,9 +144,9 @@ function DeleteButton({ model, onDelete }: { model: Model; onDelete?: () => void
     return (
       <span
         title={model.not_deletable_reason}
-        className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[11px] text-ink-3"
+        className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[0.6875rem] text-ink-3"
       >
-        <Lock size={12} />
+        <Lock size="0.75rem" />
         Protected
       </span>
     );
@@ -154,8 +154,8 @@ function DeleteButton({ model, onDelete }: { model: Model; onDelete?: () => void
 
   return (
     <div className="flex items-center gap-1">
-      <span className="inline-flex items-center gap-1 text-[11px] text-ink-3">
-        <Check size={12} />
+      <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-3">
+        <Check size="0.75rem" />
         On disk
       </span>
       <button
@@ -163,7 +163,7 @@ function DeleteButton({ model, onDelete }: { model: Model; onDelete?: () => void
         title="Delete from disk"
         className="rounded-md p-1.5 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--color-regress-soft)]/30 hover:text-[var(--color-regress)] focus:opacity-100"
       >
-        <Trash2 size={14} />
+        <Trash2 size="0.875rem" />
       </button>
     </div>
   );
@@ -183,8 +183,10 @@ function Chip({
       ? "bg-[var(--color-accent-soft)]/30 text-[var(--color-accent)]"
       : "bg-surface-2 text-ink-2";
   return (
-    <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${classes}`}>
-      <Icon size={11} />
+    <span
+      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.625rem] ${classes}`}
+    >
+      <Icon size="0.6875rem" />
       {label}
     </span>
   );
