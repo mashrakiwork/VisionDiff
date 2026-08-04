@@ -26,6 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.glossary import (
     ComparisonStatus,
+    ReasoningEffort,
     Role,
     RunStatus,
     ScoreOutcome,
@@ -147,6 +148,16 @@ class Run(UuidPkMixin, TimestampMixin, Base):
     seed: Mapped[int] = mapped_column(Integer, default=0)
     max_tokens: Mapped[int] = mapped_column(Integer, default=512)
     context_length: Mapped[int] = mapped_column(Integer, default=8192)
+    #: The rest of the sampler, stored because it is sent. Omitting these from the
+    #: request left them at whatever the local LM Studio defaulted to, which made a
+    #: Run unreproducible on another machine and left no record of why.
+    top_k: Mapped[int] = mapped_column(Integer, default=0)
+    top_p: Mapped[float] = mapped_column(Float, default=1.0)
+    min_p: Mapped[float] = mapped_column(Float, default=0.0)
+    repeat_penalty: Mapped[float] = mapped_column(Float, default=1.1)
+    reasoning_effort: Mapped[ReasoningEffort] = mapped_column(
+        String(16), default=ReasoningEffort.DEFAULT
+    )
     prompt_template_version: Mapped[int] = mapped_column(Integer, default=1)
     scorer_registry_version: Mapped[int] = mapped_column(Integer, default=1)
     image_normalization_version: Mapped[int] = mapped_column(Integer, default=1)
@@ -205,7 +216,11 @@ class Prediction(UuidPkMixin, Base):
     #: Task-Type-specific extraction from ``raw_output`` (a number, a choice
     #: letter, a parsed JSON object). Kept beside the raw text so the Report can
     #: show both and a disagreement is auditable.
-    parsed_output: Mapped[Any] = mapped_column(JSON, default=None)
+    #:
+    #: Explicitly nullable. ``Mapped[Any]`` would infer NOT NULL — ``Any`` is not
+    #: ``Optional`` — and a Prediction that could not be parsed at all, or that
+    #: failed before inference returned, has nothing to put here.
+    parsed_output: Mapped[Any | None] = mapped_column(JSON, default=None, nullable=True)
 
     score: Mapped[float] = mapped_column(Float, default=0.0)
     outcome: Mapped[ScoreOutcome] = mapped_column(String(8), default=ScoreOutcome.FAIL)

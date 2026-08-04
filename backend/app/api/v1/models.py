@@ -379,13 +379,16 @@ async def delete_model(
 
 @router.post("/models/unload-all")
 async def unload_all() -> dict[str, Any]:
-    """Unload every resident Model, freeing VRAM.
+    """Unload every resident Model instance, freeing VRAM.
 
     Exposed because the LM Studio GUI can leave a Model loaded, which would
     contend for VRAM with a Run and distort every latency measurement.
+
+    The count is of *instances*, not Models: LM Studio allows the same Model to
+    be loaded several times, and each copy holds its own weights.
     """
     async with LMStudioClient() as client:
         before = [m.key for m in await client.list_models() if m.is_loaded]
-        await client.unload_all()
+        freed = await client.unload_all()
 
-    return {"unloaded": before, "count": len(before)}
+    return {"unloaded": before, "count": freed}

@@ -134,8 +134,33 @@ class ModelRecord(BaseModel):
     """Authoritative vision capability. Only vision Models may enter a Comparison."""
 
     supports_tools: bool = False
+
+    reasoning_options: list[str] = Field(default_factory=list)
+    """Reasoning settings this Model honours, e.g. ``["off", "on"]``. Empty when it
+    has no reasoning mode at all.
+
+    Recorded rather than acted on. LM Studio accepts ``reasoning_effort`` on the
+    chat endpoint for *any* Model — a Model with no reasoning mode simply ignores
+    it, verified against Qwen3-VL-2B — so this does not gate the request. It is
+    here so a Report can say what the choice meant for the Model it was sent to.
+    """
+
+    reasoning_default: str = ""
+    """What the Model does when no ``reasoning_effort`` is sent. Captured into the
+    Run's environment, so a Run left on ``default`` still records what was in force."""
+
     is_loaded: bool = False
     loaded_context_length: int | None = None
+
+    loaded_instance_ids: list[str] = Field(default_factory=list)
+    """Every resident instance of this Model, by LM Studio's instance id.
+
+    LM Studio permits the same Model to be loaded several times over and names
+    the copies ``key``, ``key:2``, ``key:3``. Unloading is per *instance*, so the
+    key alone is not enough to free the VRAM — see
+    :meth:`app.lmstudio.client.LMStudioClient.unload_model`.
+    """
+
     available_variants: list[str] = Field(default_factory=list)
 
     is_downloaded: bool = True

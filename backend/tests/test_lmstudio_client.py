@@ -8,6 +8,8 @@ deciding that nothing supports vision.
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -117,6 +119,30 @@ async def test_v1_parses_vision_capability(settings: Settings) -> None:
 
 
 @respx.mock
+async def test_v1_reads_the_reasoning_capability(settings: Settings) -> None:
+    """A nested object, and absent entirely on Models with no reasoning mode.
+
+    Both shapes appear in this payload — Gemma carries
+    ``{"allowed_options": ["off", "on"], "default": "on"}`` and DeepSeek has no
+    ``reasoning`` key at all — because the missing case is the one that would
+    throw, and it is the common one.
+
+    Recorded rather than enforced: LM Studio accepts ``reasoning_effort`` for any
+    Model and a Model without a reasoning mode ignores it, verified against
+    Qwen3-VL-2B. This exists so a Report can state what the setting meant.
+    """
+    respx.get(f"{BASE_URL}/api/v1/models").mock(return_value=httpx.Response(200, json=V1_PAYLOAD))
+
+    async with LMStudioClient(settings) as client:
+        gemma, deepseek = await client.list_models()
+
+    assert gemma.reasoning_options == ["off", "on"]
+    assert gemma.reasoning_default == "on"
+    assert deepseek.reasoning_options == []
+    assert deepseek.reasoning_default == ""
+
+
+@respx.mock
 async def test_v1_extracts_variant_and_loaded_state(settings: Settings) -> None:
     respx.get(f"{BASE_URL}/api/v1/models").mock(return_value=httpx.Response(200, json=V1_PAYLOAD))
 
@@ -206,15 +232,88 @@ async def test_connection_refused_raises_actionable_error(settings: Settings) ->
 # --- lifecycle ---------------------------------------------------------------
 
 
+#: A Model loaded three times over. LM Studio permits this and names the copies
+#: ``key``, ``key:2``, ``key:3`` — captured from a live server after three Runs
+#: against the same Model left 13 GB of a 16 GB card occupied.
+MULTI_INSTANCE_PAYLOAD = {
+    "models": [
+        {
+            "key": "qwen/qwen3-vl-2b",
+            "type": "vlm",
+            "publisher": "qwen",
+            "display_name": "Qwen3 VL 2B",
+            "size_bytes": 1_924_000_000,
+            "capabilities": {"vision": True, "trained_for_tool_use": False},
+            "loaded_instances": [
+                {"id": "qwen/qwen3-vl-2b", "config": {"context_length": 8192}},
+                {"id": "qwen/qwen3-vl-2b:2", "config": {"context_length": 8192}},
+                {"id": "qwen/qwen3-vl-2b:3", "config": {"context_length": 8192}},
+            ],
+        }
+    ]
+}
+
+
 @respx.mock
-async def test_unload_of_absent_model_is_not_an_error(settings: Settings) -> None:
-    """Unloading something already gone satisfies the caller's intent."""
-    respx.post(f"{BASE_URL}/api/v1/models/unload").mock(
-        return_value=httpx.Response(404, json={"error": "not loaded"})
+async def test_unload_frees_every_instance_by_instance_id(settings: Settings) -> None:
+    """The bug this pins: unloading is per instance, not per Model.
+
+    ``POST /api/v1/models/unload`` rejects a request naming only the Model with
+    ``missing_required_parameter``. Sending ``{"model": key}`` and treating the
+    resulting 400 as "already unloaded" makes the call look successful while the
+    weights stay resident, which is exactly what happened on a live server.
+    """
+    respx.get(f"{BASE_URL}/api/v1/models").mock(
+        return_value=httpx.Response(200, json=MULTI_INSTANCE_PAYLOAD)
+    )
+    unload = respx.post(f"{BASE_URL}/api/v1/models/unload").mock(
+        return_value=httpx.Response(200, json={})
     )
 
     async with LMStudioClient(settings) as client:
-        await client.unload_model("some/model")  # must not raise
+        freed = await client.unload_model("qwen/qwen3-vl-2b")
+
+    assert freed == 3
+    bodies = [json.loads(call.request.read()) for call in unload.calls]
+    assert bodies == [
+        {"instance_id": "qwen/qwen3-vl-2b"},
+        {"instance_id": "qwen/qwen3-vl-2b:2"},
+        {"instance_id": "qwen/qwen3-vl-2b:3"},
+    ]
+    # The shape the real server refuses must never be sent again.
+    assert all("model" not in body for body in bodies)
+
+
+@respx.mock
+async def test_unload_of_absent_model_issues_no_request(settings: Settings) -> None:
+    """Nothing resident means nothing to unload, and no call to make."""
+    respx.get(f"{BASE_URL}/api/v1/models").mock(return_value=httpx.Response(200, json=V1_PAYLOAD))
+    unload = respx.post(f"{BASE_URL}/api/v1/models/unload").mock(
+        return_value=httpx.Response(200, json={})
+    )
+
+    async with LMStudioClient(settings) as client:
+        assert await client.unload_model("some/model") == 0
+
+    assert unload.call_count == 0
+
+
+@respx.mock
+async def test_a_failing_unload_is_reported_not_swallowed(settings: Settings) -> None:
+    """A refused unload must not be counted as freed.
+
+    Reporting zero is what lets the caller — and the runner's stranded-model
+    cleanup — know VRAM is still held.
+    """
+    respx.get(f"{BASE_URL}/api/v1/models").mock(
+        return_value=httpx.Response(200, json=MULTI_INSTANCE_PAYLOAD)
+    )
+    respx.post(f"{BASE_URL}/api/v1/models/unload").mock(
+        return_value=httpx.Response(400, json={"error": {"message": "nope"}})
+    )
+
+    async with LMStudioClient(settings) as client:
+        assert await client.unload_model("qwen/qwen3-vl-2b") == 0
 
 
 @respx.mock
@@ -225,10 +324,12 @@ async def test_unload_all_only_touches_loaded_models(settings: Settings) -> None
     )
 
     async with LMStudioClient(settings) as client:
-        await client.unload_all()
+        assert await client.unload_all() == 1
 
     assert unload.call_count == 1
-    assert unload.calls[0].request.read() == b'{"model":"google/gemma-4-26b-a4b-qat"}'
+    assert json.loads(unload.calls[0].request.read()) == {
+        "instance_id": "google/gemma-4-26b-a4b-qat"
+    }
 
 
 @respx.mock

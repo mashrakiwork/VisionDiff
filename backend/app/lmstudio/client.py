@@ -26,6 +26,7 @@ from app.core.errors import LMStudioApiError, LMStudioUnavailableError
 from app.core.glossary import ApiSurface
 from app.core.logging import get_logger
 from app.lmstudio.schemas import (
+    LmsCapabilities,
     LmsModelsResponseV0,
     LmsModelsResponseV1,
     LmsModelV0,
@@ -170,25 +171,51 @@ class LMStudioClient:
         )
         log.info("model_loaded", model=key, context_length=context_length)
 
-    async def unload_model(self, key: str) -> None:
-        """Unload a Model. Safe to call when it is already unloaded."""
-        try:
-            await self._request("POST", "/api/v1/models/unload", json={"model": key})
-        except LMStudioApiError as exc:
-            # Unloading something already gone is not a failure worth propagating:
-            # the caller's intent (no model resident) is satisfied either way.
-            log.info("model_unload_noop", model=key, detail=str(exc))
-        log.info("model_unloaded", model=key)
+    async def unload_model(self, key: str) -> int:
+        """Unload every resident instance of a Model. Returns how many were freed.
 
-    async def unload_all(self) -> None:
-        """Ensure no Model is resident.
+        Unloading is **per instance, keyed on ``instance_id``**, not per Model.
+        LM Studio lets the same Model be loaded repeatedly and names the copies
+        ``key``, ``key:2``, ``key:3``; a request naming only the Model is
+        rejected with ``missing_required_parameter``.
 
-        Called before every Run so a Model left loaded by the LM Studio GUI cannot
-        contend for VRAM and distort measurements.
+        This is worth spelling out because getting it wrong is silent. Sending
+        ``{"model": key}`` returns 400, and if that error is swallowed as "it was
+        already unloaded" the call appears to succeed while the weights stay
+        resident — which is how three copies of a 2B model ended up holding 13 GB
+        of a 16 GB card with the runner reporting itself idle.
         """
+        record = await self.get_model(key)
+        if record is None or not record.loaded_instance_ids:
+            return 0
+
+        freed = 0
+        for instance_id in record.loaded_instance_ids:
+            try:
+                await self._request(
+                    "POST", "/api/v1/models/unload", json={"instance_id": instance_id}
+                )
+                freed += 1
+            except LMStudioApiError as exc:
+                # A instance that expired between listing and unloading is fine;
+                # anything else is logged loudly rather than hidden, because a
+                # failed unload means VRAM is still held.
+                log.warning("model_unload_failed", instance_id=instance_id, detail=str(exc))
+
+        log.info("model_unloaded", model=key, instances=freed)
+        return freed
+
+    async def unload_all(self) -> int:
+        """Ensure no Model is resident. Returns the number of instances freed.
+
+        Called before every Run so a Model left loaded by the LM Studio GUI — or
+        by a previous Run — cannot contend for VRAM and distort measurements.
+        """
+        freed = 0
         for record in await self.list_models():
             if record.is_loaded:
-                await self.unload_model(record.key)
+                freed += await self.unload_model(record.key)
+        return freed
 
     async def wait_until_loaded(self, key: str, *, timeout_s: float | None = None) -> bool:
         """Poll until the Model reports as loaded, or time out."""
@@ -229,6 +256,17 @@ class LMStudioClient:
 # --- normalisation -----------------------------------------------------------
 
 
+def _reasoning(caps: LmsCapabilities | None) -> dict[str, Any]:
+    """The ``reasoning`` capability block, or an empty one.
+
+    LM Studio reports it as a nested object — ``{"allowed_options": ["off", "on"],
+    "default": "on"}`` — and omits the key entirely for Models with no reasoning
+    mode. Both shapes reach here, so neither is allowed to raise.
+    """
+    block = caps.reasoning if caps else None
+    return block if isinstance(block, dict) else {}
+
+
 def _normalise_v1(entry: LmsModelV1) -> ModelRecord:
     caps = entry.capabilities
     quant = entry.quantization
@@ -253,10 +291,13 @@ def _normalise_v1(entry: LmsModelV1) -> ModelRecord:
         file_format=entry.format,
         is_vision=bool(caps and caps.vision),
         supports_tools=bool(caps and caps.trained_for_tool_use),
+        reasoning_options=[str(option) for option in _reasoning(caps).get("allowed_options") or []],
+        reasoning_default=str(_reasoning(caps).get("default") or ""),
         is_loaded=loaded is not None,
         loaded_context_length=(
             int(loaded.config.get("context_length", 0)) or None if loaded else None
         ),
+        loaded_instance_ids=[instance.id or entry.key for instance in entry.loaded_instances],
         available_variants=entry.variants,
         is_downloaded=True,
         source=ApiSurface.REST_V1,
@@ -277,6 +318,11 @@ def _normalise_v0(entry: LmsModelV0) -> ModelRecord:
         is_vision=entry.type == "vlm",
         supports_tools="tool_use" in entry.capabilities,
         is_loaded=entry.state == "loaded",
+        # v0 reports a single load state rather than a list of instances, so the
+        # best available instance id is the model id itself. A second copy loaded
+        # through the GUI is invisible on this surface — one more reason v1 is
+        # preferred and this path is only a fallback.
+        loaded_instance_ids=[entry.id] if entry.state == "loaded" else [],
         is_downloaded=True,
         source=ApiSurface.REST_V0,
     )

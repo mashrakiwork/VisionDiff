@@ -329,3 +329,290 @@ export const validateImport = (body: ImportRequest) =>
 
 export const importDataset = (body: ImportRequest) =>
   request<ImportReport>("/datasets/import", { method: "POST", body: JSON.stringify(body) });
+
+// --- runs ---------------------------------------------------------------------
+
+/** Mirrors `app.core.glossary.RunStatus`. */
+export type RunStatus =
+  | "queued"
+  | "preflight"
+  | "loading"
+  | "warming_up"
+  | "inferring"
+  | "unloading"
+  | "scoring"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["completed", "failed", "cancelled"];
+
+export interface Scorecard {
+  sample_count?: number;
+  mean_score?: number;
+  pass_rate?: number;
+  /** Samples cut off at `max_tokens` before the model answered. Not wrong answers. */
+  truncated_count?: number;
+  reasoning_sample_count?: number;
+  /** What the model spent to answer — a property worth comparing, not a config detail. */
+  mean_tokens_out?: number;
+  max_tokens_out?: number;
+  mean_reasoning_tokens?: number;
+  max_reasoning_tokens?: number;
+  token_budget?: number;
+  by_task_type?: Record<string, number>;
+  by_difficulty?: Record<string, number>;
+  scorers?: Record<string, string>;
+}
+
+/**
+ * Decode parameters, chosen per run.
+ *
+ * These are the run's conditions, not app policy. They are fingerprinted, so two
+ * runs at different settings are correctly not interchangeable, and they are
+ * shown in the report's provenance so a result always states what it was measured
+ * under. Both sides of a comparison must share them, which is why they belong to
+ * the run rather than to the model.
+ */
+export interface RunParameters {
+  temperature: number;
+  seed: number;
+  max_tokens: number;
+  context_length: number;
+  top_k: number;
+  top_p: number;
+  min_p: number;
+  repeat_penalty: number;
+  reasoning_effort: ReasoningEffort;
+}
+
+/**
+ * How hard the model is asked to think first. LM Studio's own values — it rejects
+ * anything else — with `default` meaning the field is not sent at all.
+ *
+ * Most models honour only off/on, so everything above `none` collapses to "think".
+ * The model's real granularity is its `reasoning.allowed_options`.
+ */
+export type ReasoningEffort = "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export const DEFAULT_RUN_PARAMETERS: RunParameters = {
+  temperature: 0,
+  seed: 1234,
+  max_tokens: 4096,
+  context_length: 16384,
+  // Inert: no top-k, no nucleus, no minimum probability. A default that does
+  // nothing is one nobody has to account for when reading a score.
+  top_k: 0,
+  top_p: 1,
+  min_p: 0,
+  // The one active default, and it is measured rather than conventional. Greedy
+  // decoding with no penalty lets a reasoning model repeat itself until its
+  // budget is gone and it answers nothing at all.
+  repeat_penalty: 1.1,
+  reasoning_effort: "default",
+};
+
+/**
+ * Tokens the backend reserves for the prompt when checking the budget against the
+ * context. Mirrored here so the form can say what is wrong before the request.
+ */
+export const PROMPT_HEADROOM_TOKENS = 1024;
+
+export interface Run {
+  id: string;
+  status: RunStatus;
+  /** SHA-256 run identity. Same inputs, same fingerprint — see the report's provenance. */
+  fingerprint: string;
+  run_seq: number;
+  error_message: string;
+
+  model_key: string;
+  model_display_name: string;
+  model_quantization: string;
+  model_params: string;
+
+  dataset_slug: string;
+  dataset_version: string;
+  sample_count: number;
+
+  temperature: number;
+  seed: number;
+  max_tokens: number;
+  context_length: number;
+  top_k: number;
+  top_p: number;
+  min_p: number;
+  repeat_penalty: number;
+  reasoning_effort: ReasoningEffort;
+
+  mean_score: number;
+  pass_count: number;
+  fail_count: number;
+  error_count: number;
+  mean_latency_ms: number;
+  mean_ttft_ms: number;
+  mean_tokens_per_second: number;
+  total_wall_clock_ms: number;
+
+  scorecard: Scorecard;
+  environment: Record<string, unknown>;
+
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface CreateRunRequest {
+  model_key: string;
+  dataset_slug: string;
+  temperature?: number;
+  seed?: number;
+  max_tokens?: number;
+  context_length?: number;
+  top_k?: number;
+  top_p?: number;
+  min_p?: number;
+  repeat_penalty?: number;
+  reasoning_effort?: ReasoningEffort;
+}
+
+export interface RunnerState {
+  busy: boolean;
+  run_id: string | null;
+  model_key: string | null;
+  detail: string;
+  since: string | null;
+}
+
+export const getRunnerState = () => request<RunnerState>("/runs/state");
+
+export const createRun = (body: CreateRunRequest) =>
+  request<Run>("/runs", { method: "POST", body: JSON.stringify(body) });
+
+export const getRuns = (limit = 50) =>
+  request<{ runs: Run[]; total: number }>(`/runs?limit=${limit}`);
+
+export const getRun = (runId: string) => request<Run>(`/runs/${runId}`);
+
+export const cancelRun = (runId: string) =>
+  request<{ run_id: string; cancelled: boolean; reason?: string }>(`/runs/${runId}/cancel`, {
+    method: "POST",
+  });
+
+/** Permanently removes the Run row and every Prediction under it. */
+export const deleteRun = (runId: string) =>
+  request<{ run_id: string; deleted: boolean; predictions_deleted: number }>(
+    `/runs/${runId}?confirm=true`,
+    { method: "DELETE" },
+  );
+
+/** Permanently removes every finished Run. A run in progress is left alone. */
+export const deleteAllRuns = () =>
+  request<{ deleted: number; kept_running: number }>("/runs?confirm=true", { method: "DELETE" });
+
+export interface RunPrediction {
+  sample_id: string;
+  ordinal: number;
+  task_type: string;
+  prompt: string;
+  images: string[];
+  ground_truth: unknown;
+  raw_output: string;
+  parsed_output: unknown;
+  score: number;
+  outcome: "pass" | "fail";
+  scorer_name: string;
+  score_detail: Record<string, unknown>;
+  latency_ms: number;
+  ttft_ms: number;
+  tokens_out: number;
+  difficulty: string;
+  error_message: string;
+}
+
+export const getPredictions = (
+  runId: string,
+  params: { offset?: number; limit?: number; outcome?: string } = {},
+) => {
+  const query = new URLSearchParams();
+  if (params.offset) query.set("offset", String(params.offset));
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.outcome) query.set("outcome", params.outcome);
+  const suffix = query.toString() ? `?${query}` : "";
+  return request<{
+    run_id: string;
+    predictions: RunPrediction[];
+    total: number;
+    offset: number;
+    limit: number;
+  }>(`/runs/${runId}/predictions${suffix}`);
+};
+
+/**
+ * One progress event from the Run's SSE stream.
+ *
+ * Loosely typed on purpose: the payload varies by `type`, and the console reads
+ * fields defensively rather than pretending a `sample` event and a `completed`
+ * event share a shape.
+ */
+export interface RunEvent {
+  run_id: string;
+  seq: number;
+  type: string;
+  at: string;
+  [key: string]: unknown;
+}
+
+/**
+ * Subscribe to a Run's progress.
+ *
+ * The backend replays history before live events, so attaching late — or
+ * refreshing mid-Run — still fills the console. Returns an unsubscribe function.
+ */
+export function subscribeToRun(
+  runId: string,
+  onEvent: (event: RunEvent) => void,
+  onError?: () => void,
+): () => void {
+  const source = new EventSource(`${BASE}/runs/${runId}/events`);
+
+  // The backend names each event after its type, so there is no default-typed
+  // message to listen for. `onmessage` would never fire.
+  const handler = (raw: MessageEvent<string>) => {
+    try {
+      onEvent(JSON.parse(raw.data) as RunEvent);
+    } catch {
+      // A malformed frame must not tear down a run that is otherwise streaming.
+    }
+  };
+
+  for (const type of RUN_EVENT_TYPES) source.addEventListener(type, handler);
+  source.onerror = () => {
+    // EventSource retries on its own. A terminal event closes the stream from
+    // the server side, which surfaces here once and should not be treated as a
+    // failure — the caller decides, using the run's status.
+    onError?.();
+  };
+
+  return () => source.close();
+}
+
+/** Every event type the executor publishes. Listened for individually. */
+export const RUN_EVENT_TYPES = [
+  "queued",
+  "status",
+  "preflight",
+  "preflight_ok",
+  "loading",
+  "loaded",
+  "warming_up",
+  "warmed_up",
+  "warmup_failed",
+  "sample",
+  "unloading",
+  "scoring",
+  "cancelling",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;

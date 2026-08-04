@@ -159,6 +159,39 @@ class ScoreOutcome(StrEnum):
     FAIL = "fail"
 
 
+class ReasoningEffort(StrEnum):
+    """How hard a Model is asked to think before it answers. A Run condition.
+
+    These are **LM Studio's own values**, not a vocabulary of ours: sending
+    anything outside this set returns 400 with *"Supported values: none, minimal,
+    low, medium, high, xhigh"*. They are reproduced verbatim rather than mapped
+    onto a tidier on/off pair, because a mapping we invented would be one more
+    thing that can silently disagree with the server.
+
+    What a Model does with a value is the Model's business. LM Studio reports the
+    granularity it actually honours as ``capabilities.reasoning.allowed_options``;
+    Gemma 4 26B A4B offers only ``off`` and ``on``, so everything above ``none``
+    collapses to "think". Measured on one ``count-mini`` Sample at temperature 0:
+    ``none`` answered correctly in 2 tokens and 1 second, while ``low`` spent its
+    entire 2500-token budget thinking and never answered at all.
+
+    Which of those is the fair test of a Model's *vision* is a real question, and
+    it is the user's to answer per Run rather than ours to settle in a default.
+    """
+
+    DEFAULT = "default"
+    """Leave it to the Model. Nothing is sent, LM Studio applies the Model's own
+    default, and that default is recorded in the Run's environment — so a Report
+    can still state what was in force rather than shrugging."""
+
+    NONE = "none"
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+
+
 class ApiSurface(StrEnum):
     """Which LM Studio integration path produced a piece of data.
 

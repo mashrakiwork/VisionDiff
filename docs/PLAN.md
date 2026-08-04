@@ -187,7 +187,9 @@ QUEUED → PREFLIGHT(fit check, dataset hash, LM Studio health)
 
 - **Warm-up sample** is discarded so first-token latency doesn't poison timing metrics.
 - **Identical inputs**: images normalized once by ffmpeg to a canonical resolution/format and cached by content hash, so both models receive byte-identical bytes. Fairness is a first-class feature.
-- **Determinism**: `temperature=0`, fixed `seed`, fixed `max_tokens`, identical prompt template. All recorded in the Fingerprint.
+- **Fixed conditions**: `temperature=0`, fixed `seed`, fixed `max_tokens`, identical prompt template. All recorded in the Fingerprint. *Not* determinism, which the original plan assumed and measurement disproved: the identical request sent twice in a row to Gemma 4 26B A4B at temperature 0 looped through a 4096-token budget without answering, then answered correctly in 846 tokens. llama.cpp's slot and batch state moves the arithmetic enough to change the argmax. The Fingerprint therefore identifies an experiment's conditions rather than promising its result, and §3.5's bootstrap CI stops being a nicety.
+- **The whole sampler is sent, not just temperature.** Built in M3, then corrected: sending only `temperature` and `seed` left `top_k`, `top_p`, `min_p` and `repeat_penalty` at the local LM Studio's defaults, so a Fingerprint could be identical on two machines that decoded differently. `repeat_penalty` defaults to **1.1**, because greedy decoding with no penalty makes a reasoning Model loop until its budget is exhausted — measured on Gemma 4 26B A4B, which burned 4000 tokens on one `count-mini` Sample and answered nothing, and answered `count-0002` wrongly (6) unpenalised and correctly (7) with the penalty.
+- **Reasoning is a Run condition.** LM Studio's `reasoning_effort` ladder is exposed per Run and fingerprinted, defaulting to `default` (send nothing). It is not defaulted to `none` despite being drastically cheaper, because the accuracy effect goes both ways per Sample — which is a measurement this tool should take, not a decision it should make.
 - **Resilience**: per-sample timeout, bounded retries, partial-run recovery, `POST /runs/{id}/cancel` that always unloads.
 - **Telemetry per sample**: TTFT, total latency, tokens in/out, tok/s, peak VRAM.
 
@@ -208,6 +210,20 @@ QUEUED → PREFLIGHT(fit check, dataset hash, LM Studio health)
 Every Scorer is versioned (`scorer_version`) and feeds the Fingerprint, so changing a metric correctly invalidates cache.
 
 **Judge fairness rules:** one fixed judge model for both sides, order-randomized, never one of the two contenders, and every judged sample is visibly badged in the report.
+
+> **Built in M3, with two deviations from the table above.**
+>
+> *No judge.* `vqa_open` falls back to token F1 for partial credit rather than to a
+> Judge, and `caption` is scored deterministically. A third Model whose behaviour
+> drifts between Runs would undercut the claim that a Verdict is reproducible from
+> stored data alone, and neither Task Type has a bundled Dataset to justify taking
+> that on yet. Predictions still carry a `judged` flag so the badge has somewhere
+> to come from when this is revisited.
+>
+> *CIDEr-lite is named `ngram_f1`.* CIDEr weights n-grams by inverse document
+> frequency over the reference corpus; a per-Sample Scorer cannot see the corpus,
+> so what is implemented is mean 1–4-gram F1. Naming it after CIDEr would imply a
+> comparability with published numbers that it does not have.
 
 ### 3.5 Comparison & Verdict
 
@@ -323,7 +339,7 @@ Contents:
 | **M0** | Foundation ✅ **done** | Backend skeleton, glossary locked, 7-table schema, LM Studio client + CLI adapter, health/ready, 36 tests, ruff + mypy strict clean | 1 |
 | **M1** | Model Catalog ✅ **done** | Vision filtering, NVML probe, Fit Estimator, guarded delete, React shell + Models page, setup/start/stop scripts | 2–3 |
 | **M2** | Datasets ✅ **done** | Content-hashed registry + loader, ffmpeg normalization, 4 generated mini-datasets (460 samples), gallery + sample browser, validating import | 2 |
-| **M3** | Runner | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume | 3 |
+| **M3** | Runner ✅ **done** | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume, full per-Run sampler | 3 |
 | **M4** | Comparison | Differ, Verdict + bootstrap CI, Regression Matrix, Sample Explorer | 2–3 |
 | **M5** | Reporting | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
 | **M6** | Polish | README, GIF, setup/start `.bat`, seeded demo data, accessibility, final QA | 2 |

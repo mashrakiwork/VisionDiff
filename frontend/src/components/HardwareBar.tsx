@@ -32,6 +32,7 @@ export function HardwareBar() {
         <Resource
           icon={Zap}
           label={gpu.name}
+          help="GPU memory, read from NVML every few seconds. This is the number that decides whether a model runs entirely on the card or spills to system RAM — and it counts every process on the machine, not just LM Studio."
           freeGb={gpu.free_vram_gb}
           totalGb={gpu.total_vram_gb}
           emphasis
@@ -46,24 +47,32 @@ export function HardwareBar() {
       <Resource
         icon={MemoryStick}
         label="RAM"
+        help="System memory available, not merely unallocated — Windows counts reclaimable cache as available, which is why this can look higher than Task Manager's figure. A model too big for VRAM runs from here, far more slowly."
         freeGb={data.available_ram_gb}
         totalGb={data.total_ram_gb}
       />
       <Resource
         icon={HardDrive}
         label="Disk"
+        help="Free space on the drive holding the LM Studio models directory. Checked before a download starts, since a vision model at Q4 is commonly 3–15 GB."
         freeGb={data.free_disk_gb}
         totalGb={data.total_disk_gb}
       />
 
-      <div className="flex items-center gap-2 text-xs">
+      <div
+        className="flex items-center gap-2 text-xs"
+        title={`${data.cpu_name} · ${data.cpu_physical_cores} physical cores, ${data.cpu_logical_cores} logical. Used for any layers offloaded off the GPU, and for ffmpeg image normalisation.`}
+      >
         <Cpu size="0.875rem" className="text-ink-3" />
         <span className="text-ink-2">{data.cpu_name.replace(/\s+\d+-Core Processor/, "")}</span>
         <span className="tnum text-ink-3">{data.cpu_physical_cores}c</span>
       </div>
 
       {gpu && (
-        <span className="rounded bg-surface-2 px-2 py-1 font-mono text-[0.6875rem] text-ink-3">
+        <span
+          className="rounded bg-surface-2 px-2 py-1 font-mono text-[0.6875rem] text-ink-3"
+          title={`CUDA compute capability ${gpu.compute_capability} and NVIDIA driver ${gpu.driver_version}. Both are recorded in every run's provenance, because a driver change can move throughput without anything in this app changing.`}
+        >
           CUDA {gpu.compute_capability} · {gpu.driver_version}
         </span>
       )}
@@ -86,18 +95,21 @@ export function HardwareBar() {
 function Resource({
   icon: Icon,
   label,
+  help,
   freeGb,
   totalGb,
   emphasis = false,
 }: {
   icon: typeof Zap;
   label: string;
+  help: string;
   freeGb: number;
   totalGb: number;
   emphasis?: boolean;
 }) {
   const usedGb = Math.max(totalGb - freeGb, 0);
   const usedFraction = totalGb > 0 ? usedGb / totalGb : 0;
+  const readout = `${formatGb(usedGb)} GB of ${formatGb(totalGb)} GB in use, ${formatGb(freeGb)} GB free.`;
 
   return (
     <div
@@ -114,12 +126,12 @@ function Resource({
                 ? "text-sm font-medium text-ink-0"
                 : "flex items-center gap-1.5 text-xs text-ink-2"
             }`}
-            title={label}
+            title={`${label} — ${help}`}
           >
             {!emphasis && <Icon size="0.8125rem" className="shrink-0 text-ink-3" />}
             {label}
           </span>
-          <span className="tnum shrink-0 text-xs text-ink-1">
+          <span className="tnum shrink-0 text-xs text-ink-1" title={`${readout} ${help}`}>
             {formatGb(usedGb)} / {formatGb(totalGb)} GB
             <span className="text-ink-2"> ({Math.round(usedFraction * 100)}%)</span>
             <span className="text-ink-3"> free: {formatGb(freeGb)} GB</span>

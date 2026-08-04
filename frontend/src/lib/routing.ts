@@ -21,7 +21,7 @@ import { useCallback, useEffect, useState } from "react";
  * `lib/preferences.ts`.
  */
 
-export const PAGES = ["models", "datasets", "compare", "history"] as const;
+export const PAGES = ["models", "datasets", "runs", "compare", "history"] as const;
 export type Page = (typeof PAGES)[number];
 
 export const MODEL_SECTIONS = ["installed", "available"] as const;

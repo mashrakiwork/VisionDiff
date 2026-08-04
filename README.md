@@ -20,9 +20,13 @@ That framing turns "is this model better" into a regression test.
 
 Benchmarks are easy to write and easy to get wrong. These are the decisions that matter:
 
-**Sequential execution, always.** Only one model is ever resident in memory. Two models sharing a GPU contend for VRAM, force partial CPU offload, and turn every latency measurement into a statement about scheduling rather than about the models. A process-wide lock and an explicit unload between runs enforce this.
+**Sequential execution, always.** Only one model is ever resident in memory. Two models sharing a GPU contend for VRAM, force partial CPU offload, and turn every latency measurement into a statement about scheduling rather than about the models. A process-wide lock and an explicit unload between runs enforce this. Unloading is per *instance*: LM Studio will happily load the same model several times over, naming the copies `key`, `key:2`, `key:3`, and freeing only the first leaves the rest holding VRAM.
 
-**Byte-identical inputs.** Images are normalised once by ffmpeg and cached by content hash, so both models receive exactly the same bytes. Temperature is 0, the seed is fixed, and the prompt template is versioned.
+**Byte-identical inputs.** Images are normalised once by ffmpeg and cached by content hash, so both models receive exactly the same bytes. The decode parameters are fixed, the seed is fixed, and the prompt template is versioned.
+
+**Identical settings do not guarantee an identical answer, and this is stated rather than assumed.** Measured on Gemma 4 26B A4B: the same request — same image, same prompt, `temperature: 0`, `seed: 1234` — sent twice in a row produced no answer at all the first time, looping until it exhausted a 4096-token budget, and the correct answer in 846 tokens the second. Nothing about the request changed. llama.cpp's slot and batch state shifts the floating-point arithmetic enough to change which token wins the argmax, and on a reasoning model that is the difference between a chain that converges and one that does not.
+
+So temperature 0 buys *greedy* decoding, not determinism, and a fingerprint identifies the conditions of an experiment rather than promising a repeat of its result. Two consequences are load-bearing: the bootstrap confidence interval on the score delta is not statistical decoration but the only defensible way to read a small difference, and re-running a model against itself to measure its own run-to-run variance is worth doing before trusting any verdict. Both are why the fingerprint permits re-runs at a higher `run_seq` instead of treating a cached result as final.
 
 **A discarded warm-up sample.** First-token latency on a freshly loaded model is not representative. The first sample of every run is thrown away so it cannot contaminate the timing averages.
 
@@ -43,7 +47,7 @@ Benchmarks are easy to write and easy to get wrong. These are the decisions that
 | **M0** | Foundation, glossary, schema, LM Studio client | ✅ done |
 | **M1** | Model catalog, hardware probe, Fit Estimator, download, guarded delete | ✅ done |
 | **M2** | Datasets: registry, loader, generators, gallery, custom import | ✅ done |
-| **M3** | Run orchestrator, SSE console, scorers | planned |
+| **M3** | Run orchestrator, SSE console, scorers | ✅ done |
 | **M4** | Comparison, Verdict, Regression Matrix | planned |
 | **M5** | Report export, simulated cloud upload | planned |
 | **M6** | Polish, CI, documentation | planned |
@@ -60,8 +64,63 @@ Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors �
 - **Dataset gallery** — four generated datasets, 460 samples. The sample browser shows every image next to its ground truth, in a grid whose columns and rows you set; clicking a sample opens it full size with arrow-key navigation, because checking an answer key means reading the small print on a rendered invoice.
 - **Custom import** — point at a directory of your own; every bad row is reported with its line number before anything is written.
 - **URL-backed navigation** — the page, tab, dataset, filter, results page and open sample all live in the address bar (`#/datasets/ocr-mini?difficulty=hard&page=2&sample=ocr-0044`), so a refresh returns you to the same screen, the back button closes what it opened, and a single sample is linkable. Layout preferences deliberately stay out of it: a link should carry where you are, not impose how you like it arranged.
+- **Runs** — pick a vision Model and a Dataset, press Run, and watch it work. The console streams over SSE: a phase stepper, a live pass/fail tally, and one line per Sample with the Model's actual answer and its latency. Cancelling stops at the next Sample and always unloads.
+- **Run conditions** — temperature, seed, token budget, context, the whole sampler and the reasoning effort, all set per run, all fingerprinted, all shown in the report's provenance. See *Architecture* below for why every one of them is sent explicitly and why the repetition penalty defaults on.
+- **Scorecard and sample explorer** — mean Score with its denominator, latency, time to first token, decode rate, and breakdowns by Task Type and by difficulty band. A run where the model was cut off before answering says so at the top, because that score is not a measurement.
+- **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes and its Predictions cascade with it. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
 
-Comparisons themselves arrive in M3–M4.
+A Run is one Model over one Dataset. Putting two side by side — the Regression
+Matrix and the Verdict — is M4.
+
+---
+
+## Scoring
+
+One Scorer per Task Type, resolved in `backend/app/scoring/registry.py`. Each is
+deterministic and offline: the same output and Ground Truth produce the same
+Score on any machine, which is what lets a cached Comparison be trusted.
+
+| Task Type | Scorer | Score | Passes when |
+|---|---|---|---|
+| `ocr_text` | normalised exact match | binary, CER reported alongside | exact after normalisation |
+| `doc_vqa` | ANLS (τ=0.5) | `0`, or `1−NL` above τ | within τ of an accepted answer |
+| `chart_qa` | relaxed accuracy | binary | numeric within ±5%, or text exact |
+| `counting` | numeric exact | binary, off-by-one flagged | the count is right |
+| `vqa_mcq` | choice accuracy | binary | the resolved option is the right one |
+| `vqa_open` | exact match, token F1 as partial credit | continuous | exact match on some accepted answer |
+| `caption` | 1–4-gram F1 | continuous | ≥ 0.5 |
+| `json_extract` | field-level F1 | continuous | every field correct |
+| `grounding_bbox` | IoU | continuous | IoU ≥ 0.5 |
+
+Three decisions here are worth stating plainly, because they are judgement calls
+rather than standards:
+
+**Parsing is strict, and that is a fairness mechanism.** Something has to turn
+*"There are 4 red circles."* into `4`. A parser that grew a special case for every
+phrasing would end up advantaging whichever Models use the phrasings we happened
+to think of, so the rules are narrow, fixed, versioned into the Fingerprint, and
+applied identically to Baseline and Candidate. Formatting is stripped — code
+fences, wrapping quotes, a leading `Answer:` — but prose is not: a Model told to
+"reply with the text only" that replied with a sentence answered the question less
+well, and that is a real difference rather than a parsing problem. Where a
+heuristic would have to guess, the Scorer records a parse failure instead, which
+is visible in the Report; a wrong guess would not be.
+
+**Continuous Scores, thresholded outcomes.** The Score feeds the confidence
+interval, where partial credit carries information. Pass/fail is a projection over
+it, because a Transition needs a crisp notion of "right". `json_extract` passes
+only at every field correct — a four-of-five extraction still needs a human to
+find the fifth, so it is not a usable record — while its continuous Score still
+records the difference between four-of-five and none.
+
+**There is no judge model, and two metrics are weaker for it.** `docs/PLAN.md`
+describes an optional LLM judge for `vqa_open` and `caption`. It is not built: a
+third Model whose behaviour drifts would undercut the claim that a Verdict is
+reproducible from stored data alone. Both Task Types fall back to deterministic
+overlap metrics, neither has a bundled Dataset, and the caption metric is named
+`ngram_f1` rather than "CIDEr-lite" because true CIDEr weights n-grams by corpus
+inverse document frequency, which a per-Sample Scorer cannot see. Calling it CIDEr
+would imply a comparability with published numbers that it does not have.
 
 ---
 
@@ -83,6 +142,10 @@ Generating rather than redistributing a subset of DocVQA or ChartQA is a deliber
 - **Reproducible anywhere.** Generation depends only on the seed and the font bundled with Pillow, never a system font and never a locale-dependent date format, so the same Python and Pillow versions produce the same content hash on any machine.
 
 The honest trade-off: synthetic documents are cleaner than photographed ones, so absolute scores here run higher than on a real-world benchmark. VisionDiff measures the *difference* between two models on identical inputs, and that is what these datasets are built to expose. Each one also mixes three difficulty bands — grain, rotation, uneven exposure, missing axis labels, more distractors — so a comparison can be broken down by how hard the sample was.
+
+Measured, now that runs work: Qwen3-VL-2B scores **1.000 on `ocr-mini`** — 120 of 120, including every hard-band sample. That dataset is therefore saturated and cannot discriminate between any two modern models; its strings are short and cleanly rendered, and the difficulty bands do not bite. The same model scores 0.525 on `chart-read-mini` and 0.250 on `count-mini`, both of which do separate. Widening `ocr-mini` — longer strings, denser layouts, harsher degradation — is queued for M6, and until then it is the wrong dataset to draw a conclusion from.
+
+On `count-mini`, Gemma 4 26B A4B at `reasoning_effort: none` scores **0.533** against Qwen3-VL-2B's 0.250, and the difficulty bands bite the way they were built to — 0.65 easy, 0.55 medium, 0.40 hard. It answers in two tokens a sample and finishes the whole 120-sample dataset in 81 seconds. With reasoning left on, the same model spends hundreds to thousands of tokens per sample thinking, which is a real and enormous cost difference on the same hardware and the same images. Whether the thinking buys accuracy is per-sample and genuinely mixed, which is why it is a setting rather than a default.
 
 `setup.bat` generates them. Directly:
 
@@ -149,6 +212,7 @@ VisionDiff uses one set of terms everywhere: database columns, API fields, TypeS
 | **Transition** | Per-Sample outcome: `both_pass`, `both_fail`, **`fixed`**, **`broke`**. |
 | **Regression Matrix** | The 2×2 of Transitions. The hero visual of the report. |
 | **Verdict** | `IMPROVEMENT`, `REGRESSION` or `NO CHANGE`, from a bootstrap CI. |
+| **Reasoning Effort** | Whether and how hard a Model thinks before answering. A Run condition, in LM Studio's own values. |
 | **Fingerprint** | SHA-256 run identity used for caching. |
 | **Fit Estimate** | Hardware feasibility: `GREEN` / `AMBER` / `RED`. |
 
@@ -165,9 +229,91 @@ backend/app/
   hardware/        NVML probe, Fit Estimator
   datasets/        schema, content-hashed registry, loader, ffmpeg media, importer
   datasets/builtin/ deterministic generators for the four bundled Datasets
-  runs/            sequential orchestrator (one model resident, ever)
+  scoring/         one deterministic Scorer per Task Type, plus answer extraction
+  runs/            sequential orchestrator, executor, fingerprint, SSE event bus
   api/v1/          FastAPI routes
 ```
+
+A Run walks `PREFLIGHT → LOADING → WARMING_UP → INFERRING → UNLOADING → SCORING`,
+holding a process-wide lock throughout. A Run is driven by an in-process task, so
+one interrupted by a crash or a restart has no owner left to finish it; startup
+closes any Run still in a non-terminal state, keeping the Samples it did measure
+rather than deleting them. Preflight re-reads the Dataset from disk
+and re-checks its content hash before any GPU time is spent. The warm-up
+inference is discarded, and it uses a prompt unlike any Sample's so it cannot
+prime LM Studio's prompt cache and make Sample 0 look artificially fast.
+Cancellation is cooperative — LM Studio cannot abort a generation in flight, so
+the current Sample finishes and the unload runs regardless.
+
+Inference goes through the OpenAI-compatible `POST /v1/chat/completions` with a
+base64 `image_url`, streamed. Streaming is what makes time to first token
+measurable separately from decoding, which on a vision model is most of what
+distinguishes a heavy image tower from a slow decoder. Token counts come from the
+final `usage` chunk, which requires `stream_options.include_usage`; if a future
+build stops sending it, throughput is reported as unknown rather than as zero.
+
+**The run's conditions are yours to set, and they are recorded, not hidden.**
+Max tokens, context length, temperature, seed, the full sampler and the reasoning
+effort are chosen per run in the UI. VisionDiff compares models; it has no
+business quietly deciding how much room they get to answer in. What it does
+insist on is that the conditions are fixed and stated: they feed the run
+Fingerprint, so a run at a different budget is a different experiment rather than
+a contradictory result, and both sides of a Comparison run under identical
+settings — a candidate given a bigger budget than the baseline would not be a
+comparison at all.
+
+**Every decode parameter is sent explicitly, including the ones set to do
+nothing.** This began as a bug. Only `temperature` and `seed` were sent, which
+left `top_k`, `top_p`, `min_p` and `repeat_penalty` at whatever the local
+LM Studio defaulted to — values that are per-installation, are never reported
+back, and change the answer. Two machines could compute the same Fingerprint,
+decode differently, and treat the results as interchangeable, which is the exact
+failure a Fingerprint exists to prevent. An omitted parameter is not a neutral
+one; it is a local setting impersonating a constant.
+
+`repeat_penalty` therefore defaults to **1.1 rather than 1.0**, and that default
+is measured rather than conventional. Greedy decoding with no penalty lets a
+reasoning model repeat itself until its budget is gone. On `count-0017`, Gemma 4
+26B A4B at temperature 0 spent 4000 tokens cycling *"Wait, let me look at the
+bottom left again"* and produced no answer at all; the identical request with a
+1.1 penalty answered in 239. On `count-0002` it answered 6 without the penalty
+and **7 — the correct count — with it.** A penalty is a deterministic function of
+the tokens already emitted, so a greedy run stays a greedy run; it just
+terminates. Set it to 1.0 to turn it off.
+
+**Reasoning is a run condition, not a default.** Models that support it report
+`capabilities.reasoning.allowed_options`, and VisionDiff exposes LM Studio's own
+`reasoning_effort` ladder — `none`, `minimal`, `low`, `medium`, `high`, `xhigh`,
+plus a `default` that sends nothing and lets the model decide. Most models honour
+only off/on, so everything above `none` means "think first"; the model's real
+granularity and its default are both recorded in the run's provenance.
+
+The setting stays on `default` because turning it off would be a strong claim
+about what a fair test of *vision* is, and the evidence cuts both ways. On
+`count-0017` turning reasoning off took Gemma 4 26B A4B from no answer to the
+correct one in two tokens and one second; on `count-0002` it took the same model
+from the correct answer to 0. That is a real trade-off between accuracy and
+cost, it differs per sample, and it is exactly the kind of thing this tool exists
+to let you measure rather than something for it to decide on your behalf.
+
+**A budget the context cannot grant is rejected, not clamped.** Generation stops
+when the whole conversation fills the window, prompt and image included, so
+`max_tokens` equal to `context_length` is not the budget it looks like: a run
+configured with 16384 of a 16384-token context reported samples cut off at 16224,
+a number nobody chose. Clamping would run the comparison under conditions the
+user did not pick and then fingerprint them as though they had, so the run is
+refused with the context that *would* work.
+
+**Cost is measured, not capped away.** A reasoning model streams its working on
+`reasoning_content` and its answer on `content`. Gemma 4 26B A4B spends hundreds
+of tokens thinking before answering a counting question — occasionally four
+thousand — while Qwen3-VL answers in two. That is a real difference between them,
+so the Scorecard reports tokens per answer, reasoning tokens, seconds per sample
+and score per 1000 tokens alongside accuracy. A model that matches another's
+score for a tenth of the spend is better on a dimension the mean score cannot
+show. Reasoning traces are captured rather than discarded, and a sample that runs
+out of budget before answering is flagged `truncated` and counted separately,
+because it is not a wrong answer and averaging it in as one would be dishonest.
 
 The LM Studio integration walks a **fallback ladder**: REST v1 → REST v0 → the `lms` CLI. Every model record carries the surface that produced it, so a degraded catalog is visible in the UI rather than silent.
 

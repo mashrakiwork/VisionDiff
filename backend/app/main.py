@@ -38,6 +38,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
 
     await sync_on_startup()
 
+    # A Run is driven by an in-process task, so one that was executing when this
+    # process last died has no owner and would sit at "inferring" forever. The
+    # database row is the only record of it, and now is the only moment it can be
+    # reconciled — before any new Run starts.
+    from app.runs.reconcile import reconcile_interrupted_runs
+
+    await reconcile_interrupted_runs()
+
     yield
     # A Model left resident after shutdown would hold VRAM hostage until the user
     # noticed, so the runner's cleanup is given a chance to run before teardown.
