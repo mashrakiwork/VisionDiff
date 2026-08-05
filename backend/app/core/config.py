@@ -49,6 +49,19 @@ class Settings(BaseSettings):
     vram_headroom_ratio: float = Field(default=0.10, ge=0.0, le=0.5)
     ffmpeg_path: str = ""
 
+    # --- Reporting -----------------------------------------------------------
+    #: Longest edge of a Sample thumbnail embedded in an HTML Report. Big enough
+    #: to see what the image was, deliberately too small to re-read the answer
+    #: off a rendered invoice — the Report is a record, not a copy of the Dataset.
+    report_image_max_edge_px: int = Field(default=320, ge=64, le=1024)
+
+    #: Ceiling on the base64 image payload of one HTML Report. A self-contained
+    #: file is only useful if it opens, and 120 Samples at full size would be a
+    #: browser-hostile download. Past the budget, thumbnails are dropped and the
+    #: Report says how many — the discordant Samples are embedded first, so what
+    #: is lost is always the Samples both Models agreed on.
+    report_image_budget_mb: float = Field(default=24.0, ge=0.0, le=512.0)
+
     @field_validator("artifacts_dir", "datasets_dir", mode="after")
     @classmethod
     def _absolutize(cls, value: Path) -> Path:

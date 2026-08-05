@@ -4,20 +4,43 @@ import { Logo } from "@/components/Logo";
 import { SetupBanner } from "@/components/SetupBanner";
 import { ComparePage } from "@/pages/ComparePage";
 import { DatasetsPage } from "@/pages/DatasetsPage";
+import { HistoryPage } from "@/pages/HistoryPage";
+import type { HistoryKind } from "@/lib/api";
 import { ModelsPage } from "@/pages/ModelsPage";
 import { RunsPage } from "@/pages/RunsPage";
-import { useRoute, type Page } from "@/lib/routing";
+import {
+  buildHash,
+  goToHash,
+  RETURN_PARAM,
+  returnRoute,
+  useRoute,
+  type Page,
+  type ReturnRoute,
+} from "@/lib/routing";
 
 const NAV: { id: Page; label: string; icon: typeof Layers; milestone?: string }[] = [
   { id: "models", label: "Models", icon: Layers },
   { id: "datasets", label: "Datasets", icon: Database },
   { id: "runs", label: "Runs", icon: PlayCircle },
   { id: "compare", label: "Compare", icon: GitCompare },
-  { id: "history", label: "History", icon: History, milestone: "M5" },
+  { id: "history", label: "History", icon: History },
 ];
 
 export default function App() {
   const { route, navigate } = useRoute();
+
+  // Where a detail view's back link goes. Undefined on the pages' own lists,
+  // where "all runs" is already the right answer.
+  const back: ReturnRoute | undefined = returnRoute(route);
+  const backLink = back && { label: back.label, onClick: () => goToHash(back.hash) };
+
+  /** Open a run or a comparison, remembering the list it was opened from. */
+  const openFromArchive = (page: Page, id: string) =>
+    navigate({ page, section: id, params: { [RETURN_PARAM]: buildHash(route) } });
+
+  /** Hand off from a working page to the archive, pre-filtered to its own kind. */
+  const openHistory = (kind: HistoryKind) =>
+    navigate({ page: "history", section: "", params: { kind: kind === "all" ? undefined : kind } });
 
   return (
     <div className="flex h-full">
@@ -91,12 +114,26 @@ export default function App() {
             <RunsPage
               section={route.section}
               onSectionChange={(section) => navigate({ section })}
+              backLink={backLink}
+              onOpenHistory={openHistory}
             />
           )}
           {route.page === "compare" && (
             <ComparePage
               section={route.section}
               onSectionChange={(section) => navigate({ section })}
+              backLink={backLink}
+              onOpenHistory={openHistory}
+            />
+          )}
+          {route.page === "history" && (
+            <HistoryPage
+              params={route.params}
+              onParamsChange={(params) => navigate({ params })}
+              // The archive links out to the page that owns each thing rather
+              // than rendering a second copy of a report or a run console, and
+              // hands over the route to come back to.
+              onOpen={openFromArchive}
             />
           )}
         </div>

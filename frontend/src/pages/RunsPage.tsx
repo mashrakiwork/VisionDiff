@@ -24,11 +24,13 @@ import {
   getRunnerState,
   getRuns,
   TERMINAL_RUN_STATUSES,
+  type HistoryKind,
   type Model,
   type Run,
   type RunParameters,
 } from "@/lib/api";
 import { PredictionTable } from "@/components/PredictionTable";
+import { SeeAllInHistory } from "@/components/SeeAllInHistory";
 import { RunConsole } from "@/components/RunConsole";
 import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { RunScorecard } from "@/components/RunScorecard";
@@ -46,26 +48,53 @@ import { formatDuration } from "@/lib/format";
  * returns to the console rather than to the form, and a finished Run is
  * linkable.
  */
+/**
+ * How many runs the list below the form shows.
+ *
+ * Short on purpose. This page is for starting a run and watching it, so the list
+ * is a tail — enough to click back into what just happened. Browsing, searching
+ * and paging live in History, which is the only screen that has to implement
+ * them; duplicating a second, weaker version of that here is how two lists of
+ * the same rows end up disagreeing about what exists.
+ */
+const RECENT_RUNS = 5;
+
 export function RunsPage({
   section,
   onSectionChange,
+  backLink,
+  onOpenHistory,
 }: {
   section: string;
   onSectionChange: (section: string) => void;
+  /** Where to return to, when this run was opened from somewhere else. */
+  backLink?: { label: string; onClick: () => void };
+  onOpenHistory: (kind: HistoryKind) => void;
 }) {
   return section ? (
     <div className="space-y-5">
-      <BackLink label="All runs" onClick={() => onSectionChange("")} />
+      <BackLink
+        label={backLink?.label ?? "All runs"}
+        onClick={backLink?.onClick ?? (() => onSectionChange(""))}
+      />
+      {/* Deleting the run destroys what the caller came back to look at, so that
+          always lands on this page's own list rather than on the archive. */}
       <RunDetail runId={section} onDeleted={() => onSectionChange("")} />
     </div>
   ) : (
-    <NewRun onStarted={(runId) => onSectionChange(runId)} />
+    <NewRun onStarted={(runId) => onSectionChange(runId)} onOpenHistory={onOpenHistory} />
   );
 }
 
 // --- new run ------------------------------------------------------------------
 
-function NewRun({ onStarted }: { onStarted: (runId: string) => void }) {
+function NewRun({
+  onStarted,
+  onOpenHistory,
+}: {
+  onStarted: (runId: string) => void;
+  onOpenHistory: (kind: HistoryKind) => void;
+}) {
   const [modelKey, setModelKey] = useState("");
   const [datasetSlug, setDatasetSlug] = useState("");
 
@@ -76,7 +105,7 @@ function NewRun({ onStarted }: { onStarted: (runId: string) => void }) {
   const datasets = useQuery({ queryKey: ["datasets"], queryFn: getDatasets });
   const runs = useQuery({
     queryKey: ["runs"],
-    queryFn: () => getRuns(20),
+    queryFn: () => getRuns(RECENT_RUNS),
     // Only polls while something is actually running, so an idle Runs page is
     // silent. This is what flips a row from "loading model…" to its final score
     // without anyone pressing refresh.
@@ -215,9 +244,17 @@ function NewRun({ onStarted }: { onStarted: (runId: string) => void }) {
       </div>
 
       <section className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-medium text-ink-1">Recent runs</h2>
-          {(runs.data?.runs.length ?? 0) > 0 && <ClearAllRuns />}
+          <div className="flex items-center gap-1">
+            <SeeAllInHistory
+              total={runs.data?.total ?? 0}
+              shown={RECENT_RUNS}
+              kind="run"
+              onOpen={onOpenHistory}
+            />
+            {(runs.data?.runs.length ?? 0) > 0 && <ClearAllRuns />}
+          </div>
         </div>
         {runs.data && runs.data.runs.length === 0 && (
           <p className="rounded-xl border border-dashed border-surface-3 px-6 py-10 text-center text-sm text-ink-2">

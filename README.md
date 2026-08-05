@@ -49,7 +49,7 @@ So temperature 0 buys *greedy* decoding, not determinism, and a fingerprint iden
 | **M2** | Datasets: registry, loader, generators, gallery, custom import | ✅ done |
 | **M3** | Run orchestrator, SSE console, scorers | ✅ done |
 | **M4** | Comparison, Verdict, Regression Matrix | ✅ done |
-| **M5** | Report export, simulated cloud upload | planned |
+| **M5** | Reports, History, simulated cloud upload, cache banner | ✅ done |
 | **M6** | Polish, CI, documentation | planned |
 
 Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors — including AI assistants — in [`CLAUDE.md`](CLAUDE.md).
@@ -67,8 +67,12 @@ Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors �
 - **Runs** — pick a vision Model and a Dataset, press Run, and watch it work. The console streams over SSE: a phase stepper, a live pass/fail tally, and one line per Sample with the Model's actual answer and its latency. Cancelling stops at the next Sample and always unloads.
 - **Run conditions** — temperature, seed, token budget, context, the whole sampler and the reasoning effort, all set per run, all fingerprinted, all shown in the report's provenance. See *Architecture* below for why every one of them is sent explicitly and why the repetition penalty defaults on.
 - **Scorecard and sample explorer** — mean Score with its denominator, latency, time to first token, decode rate, and breakdowns by Task Type and by difficulty band. A run where the model was cut off before answering says so at the top, because that score is not a measurement.
-- **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes and its Predictions cascade with it. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
+- **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes and its Predictions cascade with it. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Comparisons delete the same way, individually or with a "clear all" that mirrors the Runs list's — except that clearing Comparisons has nothing to hold back, because nothing depends on a Comparison and nothing it removes is a measurement. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
 - **Comparisons** — pick a Baseline and a Candidate and they run back to back over the same Dataset, on a card neither has to share. Either side can instead be a Run you already have, in which case it is not re-measured; with both reused, no GPU is touched and the Verdict is immediate. Runs are picked by a short id shown on every Run row and carried into the Report, because four re-runs of one Model over one Dataset in an afternoon are otherwise identical in a dropdown. The result is a **Verdict** with a confidence interval, a **Regression Matrix** whose cells are clickable filters, both scorecards side by side with the difference in its own column, and every Sample with both answers against the same Ground Truth. Choosing the same Model on both sides is allowed and explained rather than blocked: it is the only way to measure a Model's own run-to-run variance, and a Verdict resting on a delta smaller than that is not a finding.
+
+- **History** — every Comparison and every Run in one timeline, newest first, searchable by model, dataset, verdict or a Run's short id, and filterable to either kind. It is the *only* screen that browses: the Runs and Compare pages keep a five-row tail and hand off to it, because two lists over the same rows is how they end up disagreeing about what exists. Opening something from here returns to here — with the filter and the search still applied — rather than dumping you on the tab that owns it. The filter, the search and the page all live in the address bar, so a filtered archive is linkable. A row opens what it is about — Compare for a Comparison, Runs for a Run — and a finished Comparison additionally carries **Open report** at its end, going straight to the self-contained file that is what the archive is most often opened to fetch. No row carries a delete control: the archive is where you go to *find* something, and a trash icon on every line of a list you scroll while looking is how measurements get lost by accident.
+- **Cached results, offered before the GPU is spent** — the Fingerprint of the Comparison you are setting up is computed live as you pick options, and if that exact experiment has already been run, a banner says so with its Verdict and a link to it. It offers rather than refuses: re-running the same pair is the only way to measure a Model's own run-to-run variance, so the re-run is a first-class choice that takes the next `run_seq` and overwrites nothing.
+- **Export** — a finished Comparison leaves the app three ways. **HTML** is one self-contained file: inlined styles, embedded thumbnails, no network call of any kind, and print-to-PDF from the browser. **JSON** is the whole document as structured data, raw outputs in full. **CSV** is one row per Sample with both answers side by side, for the pivot table that answers *"what did it break, and what did it say instead"*. All three are rendered from the same assembled document, so they cannot disagree.
 
 The pieces that make a Verdict honest are described under *Statistics* below.
 
@@ -198,6 +202,120 @@ Comparison is using, since that control is pressed casually.
 
 ---
 
+## Reports
+
+A Verdict that only exists inside a running server is not something anyone can
+act on. A finished Comparison exports as **HTML**, **JSON** and **CSV**, all
+three rendered from one assembled document — a fix to one is a fix to all three,
+and a reader checking the HTML against the CSV is looking at the same numbers
+rather than at two independent assemblies of them.
+
+**The HTML file reaches nothing over the network.** No stylesheet, no font, no
+script, no image: the CSS and the twenty lines of JavaScript are inline, and
+every Sample picture is a `data:` URI. Evidence that stops rendering when a CDN
+is retired or a laptop is offline is not evidence, so the file has to show the
+same thing opened from a USB stick in five years as it does today.
+
+**PDF is a button, not a bundled engine.** *Save as PDF* sits in the report's
+own masthead and prints it; a second rendering path would be a second place for
+the numbers to disagree. `@page { margin: 0 }` suppresses the browser's own
+header and footer, so no page is stamped with a `localhost` URL and the timestamp
+of whenever it happened to be printed. Chrome and Edge honour that; Firefox and
+Safari keep headers behind a print-dialog setting no stylesheet can reach.
+
+**A Sample card may split across a page; the parts inside it may not.** This is
+the decision that governs how much paper a Report costs, and it was measured
+rather than guessed. Keeping every card whole fitted one 690-pixel
+`invoice-extract-mini` card onto each 1017-pixel page and left a third of the
+document blank. Letting a card break — between its image, its header and its two
+answer blocks, never mid-sentence — plus a smaller print thumbnail that lets the
+two answers sit side by side instead of stacking:
+
+| Dataset | Pages before | Pages after | Blank space before | after |
+|---|---|---|---|---|
+| `invoice-extract-mini` | 103 | **53** | 32.9% | **0.9%** |
+| `count-mini` | 33 | **24** | 15.3% | **2.9%** |
+| `ocr-mini` | 33 | **23** | 15.2% | **2.4%** |
+| `chart-read-mini` | 33 | **22** | 15.3% | **3.1%** |
+
+An occasional card spanning a page boundary is a far smaller cost than a third of
+a 100-page appendix being empty. The short panels — Verdict, Matrix, scorecards —
+are still kept whole, because those *are* the figures someone reads as a unit.
+
+**Images are thumbnails, and the budget is spent on the Samples that carry the
+finding.** 320 px on the longest edge, re-encoded as WebP, so a 120-Sample
+Comparison lands around half a megabyte rather than forty. Where the budget does
+run out, the Samples embedded first are the ones the two Models *disagreed* on —
+what the Candidate `fixed` and what it `broke` — and the Report says how many
+thumbnails are missing rather than showing gaps.
+
+**The Dataset is checked before a single pixel is embedded.** If the directory on
+disk no longer hashes to what the Comparison recorded, its images are not the
+images that were measured. Illustrating a Verdict with the wrong pictures would
+be worse than showing none, so that case drops every thumbnail and states why.
+
+**Exporting a Comparison that did not finish is refused.** A Report leads with a
+Verdict, and a cancelled Comparison has none — its Baseline may have answered
+sixty Samples of a hundred and twenty. A file headed `NO CHANGE` over that would
+be a confident claim about a measurement nobody took.
+
+Everything that qualifies the Verdict is printed *above* the evidence rather than
+below it: a reused side, differing conditions, Samples cut off at the token
+budget, Samples only one side answered, a Run since deleted. A caveat placed
+after the reader has already drawn a conclusion is decoration.
+
+```
+GET /api/v1/comparisons/{id}/report.html   # self-contained, ?download=true to save
+GET /api/v1/comparisons/{id}/report.json   # the whole document, schema-versioned
+GET /api/v1/comparisons/{id}/report.csv    # one row per sample, both sides
+```
+
+None of them writes anything. A download is not a durable artefact and does not
+deserve a database row.
+
+### Publishing
+
+**Upload to cloud** is simulated, labelled `SIMULATED` in the UI, and returns
+`simulated: true` on every response. It writes to `artifacts/cloud/` because
+VisionDiff has no cloud account — but the *shape* is real, and each field is
+computed the way S3 computes it rather than made up:
+
+| | |
+|---|---|
+| **Key** | `visiondiff-reports/{comparison_id}/v{n}/report.html`. The version is in the path, so an object is immutable at its address and a prefix listing reads as a history. Deliberately *not* S3 bucket versioning, which keeps one key and returns an opaque `VersionId` — the two behave differently under deletion, so the distinction is stated rather than blurred. |
+| **ETag** | The MD5 of the body, in quotes, which is exactly what S3 returns for a single-part upload — so a client really could verify a download against it. A test asserts it against the bytes the presigned URL serves. |
+| **URL** | Signed over a real HMAC of the key and an expiry, and it genuinely stops working after fifteen minutes. Editing the key or extending the deadline invalidates it. It is **not** a security boundary — this app is local and unauthenticated — but expiry is the property that matters when a link is pasted somewhere and read a week later. |
+
+Each upload takes the next version rather than overwriting, so a link already
+shared keeps pointing at the bytes it pointed at. The whole storage surface is
+one method on a `Protocol`, which is what makes swapping in `boto3` an adapter
+rather than a redesign.
+
+**No fake progress bar and no simulated latency**, which is a deliberate
+departure from the original plan. The work is a render plus a local write, and
+both finish when they finish; a percentage nobody measured would be theatre in a
+tool whose entire argument is that it does not manufacture numbers. The button
+says what it is doing instead.
+
+The **History** page is the archive those exports are fetched from — one
+timeline of every Comparison and Run rather than two lists, because a Comparison
+and the two Runs it created happened seconds apart and splitting them makes the
+reader rebuild that ordering across two scrollbars. The union is paged in SQL,
+not merged client-side: fetching fifty of each and interleaving them in the
+browser gives a page 2 that silently skips rows, since the two lists interleave
+differently at every offset.
+
+```
+GET /api/v1/history?kind=comparison&q=gemma&offset=40&limit=40
+```
+
+Searching for a model name finds Comparisons too, by joining both of their sides
+— a Comparison carries no Model name of its own. The joins are outer, so a
+Comparison whose Run has since been deleted stays in the archive: its Verdict is
+still true of the measurements that were taken.
+
+---
+
 ## Datasets
 
 Four datasets ship, 460 samples in total, and all four are **generated in-repo from a fixed seed** rather than bundled as data.
@@ -286,6 +404,8 @@ VisionDiff uses one set of terms everywhere: database columns, API fields, TypeS
 | **Transition** | Per-Sample outcome: `both_pass`, `both_fail`, **`fixed`**, **`broke`**. |
 | **Regression Matrix** | The 2×2 of Transitions. The hero visual of the report. |
 | **Verdict** | `IMPROVEMENT`, `REGRESSION` or `NO CHANGE`, from a bootstrap CI. |
+| **Report** | One Comparison exported as a file: self-contained HTML, JSON or CSV. |
+| **Publication** | A Report written to the simulated object store, with a versioned key and an ETag. |
 | **Reasoning Effort** | Whether and how hard a Model thinks before answering. A Run condition, in LM Studio's own values. |
 | **Fingerprint** | SHA-256 run identity used for caching. |
 | **Fit Estimate** | Hardware feasibility: `GREEN` / `AMBER` / `RED`. |
@@ -306,6 +426,8 @@ backend/app/
   scoring/         one deterministic Scorer per Task Type, plus answer extraction
   runs/            sequential orchestrator, executor, fingerprint, SSE event bus
   comparison/      differ, paired bootstrap + McNemar, Verdict, two-Run executor
+  reporting/       one assembled document → self-contained HTML, JSON, CSV,
+                   plus the simulated object store behind "Upload to cloud"
   api/v1/          FastAPI routes
 ```
 
@@ -425,13 +547,15 @@ cd frontend && npm run check
 
 The test suite runs without LM Studio, without a GPU and without network access. The LM Studio fixtures are verbatim captures from a live instance, so a breaking API change fails the build loudly instead of quietly deciding nothing supports vision. The subprocess layer is exercised for real — using the Python interpreter rather than `lms` — because mocking above it once let a completely broken implementation pass the entire suite.
 
+The report tests assert two properties rather than markup: that the HTML fetches nothing, and that model output containing `</script><img onerror=…>` arrives escaped. Neither is visible by looking at the rendered page, and both are the difference between an artefact and a liability.
+
 Dataset tests write real directories and real images to a temporary path, then tamper with them: the point of that layer is noticing that what is on disk is not what the manifest says, and a mocked filesystem cannot be tampered with. Where ffmpeg is installed, image normalisation is invoked for real and skipped otherwise — a mocked ffmpeg would have asserted that a command we believed in was correct, and the first real invocation failed because the staging filename gave it no extension to choose a muxer from.
 
 ---
 
 ## A note on deletion
 
-Deleting a model removes real files, and it is the only destructive operation in the app. It is guarded four ways:
+Deleting a model removes real files, and it is the only operation in the app that touches the disk rather than the database. It is guarded four ways:
 
 1. The path comes from LM Studio, never from user input.
 2. It must resolve **strictly inside** a known LM Studio models directory.

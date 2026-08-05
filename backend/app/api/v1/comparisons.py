@@ -26,7 +26,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.api.v1.runs import RunOut
+from app.api.v1.runs import SHORT_ID_CHARS, RunOut
 from app.comparison.executor import execute_comparison
 from app.comparison.stats import Interval, mcnemar_exact_p
 from app.comparison.verdict import describe_verdict
@@ -45,7 +45,10 @@ from app.db.models import Comparison, Dataset, Prediction, Run, Sample, SampleDi
 from app.db.session import get_db
 from app.runs import events, orchestrator
 from app.runs.creation import RunConditions, build_run, resolve_vision_model
-from app.runs.fingerprint import compute_comparison_fingerprint
+from app.runs.fingerprint import (
+    RunParameters as FingerprintParameters,
+)
+from app.runs.fingerprint import compute_comparison_fingerprint, compute_fingerprint
 
 log = get_logger(__name__)
 
@@ -138,6 +141,11 @@ class ComparisonOut(BaseModel):
     model_config = _NS
 
     id: str
+    #: The first :data:`~app.api.v1.runs.SHORT_ID_CHARS` of ``id``, for the same
+    #: reason a Run has one: four comparisons of the same pair over the same
+    #: Dataset in one afternoon are otherwise indistinguishable by eye, and
+    #: ``run_seq`` counts only those sharing a Fingerprint.
+    short_id: str
     status: str
     fingerprint: str
     run_seq: int
@@ -209,6 +217,7 @@ class ComparisonOut(BaseModel):
 
         return cls(
             id=comparison.id,
+            short_id=comparison.id[:SHORT_ID_CHARS],
             status=str(comparison.status),
             fingerprint=comparison.fingerprint,
             run_seq=comparison.run_seq,
@@ -748,6 +757,51 @@ async def delete_comparison(
     return {"comparison_id": comparison_id, "deleted": True, "runs_kept": kept}
 
 
+@router.delete("/comparisons")
+async def delete_all_comparisons(
+    confirm: Annotated[bool, Query(description="Must be true.")] = False,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete every finished Comparison. **Every Run is kept.**
+
+    The counterpart of "clear all runs", and safe for the same reason deleting
+    one Comparison is: a Verdict is a conclusion, cheap to recompute from Runs
+    that are left exactly where they were. Nothing here touches a measurement.
+
+    Only one kind is held back — a Comparison still executing, which would leave
+    its executor writing Transitions against a row that no longer exists.
+    """
+    if not confirm:
+        raise ConfirmationRequiredError(
+            "Deleting every comparison is permanent.",
+            remedy="Re-send with ?confirm=true after confirming with the user.",
+        )
+
+    comparisons = list((await session.execute(select(Comparison))).scalars().all())
+    removable = [row for row in comparisons if ComparisonStatus(row.status).is_terminal]
+    kept_running = len(comparisons) - len(removable)
+
+    runs_kept = len(
+        {
+            run_id
+            for row in removable
+            for run_id in (row.baseline_run_id, row.candidate_run_id)
+            if run_id
+        }
+    )
+    for row in removable:
+        await session.delete(row)
+    await session.commit()
+
+    log.info(
+        "comparisons_cleared",
+        deleted=len(removable),
+        kept_running=kept_running,
+        runs_kept=runs_kept,
+    )
+    return {"deleted": len(removable), "kept_running": kept_running, "runs_kept": runs_kept}
+
+
 async def _render(session: AsyncSession, comparison: Comparison) -> ComparisonOut:
     dataset = await session.get(Dataset, comparison.dataset_id)
     baseline = (
@@ -764,3 +818,160 @@ async def _require_comparison(session: AsyncSession, comparison_id: str) -> Comp
     if comparison is None:
         raise ComparisonNotFoundError(f"Comparison '{comparison_id}' does not exist.")
     return comparison
+
+
+# --- cache lookup ---------------------------------------------------------------
+
+
+class PreviewRequest(CreateComparisonRequest):
+    """The same body as a create, asked as a question instead of an instruction.
+
+    Identical on purpose: a preview whose fields could drift from the create it
+    predicts would answer about a different experiment than the one the button
+    would start, which is worse than not answering.
+    """
+
+
+class CachedComparisonOut(BaseModel):
+    """A finished Comparison that already answers the question being set up."""
+
+    id: str
+    short_id: str
+    run_seq: int
+    verdict: str | None
+    verdict_summary: str
+    score_delta: float
+    created_at: str
+
+
+class PreviewOut(BaseModel):
+    """What running this would be, and whether it has been run before."""
+
+    #: The Fingerprint the Comparison *would* get. Shown live as options change,
+    #: so the identity of an experiment is visible before it costs anything.
+    fingerprint: str
+    baseline_fingerprint: str
+    candidate_fingerprint: str
+
+    #: Earlier Comparisons with this Fingerprint, newest first. A match is not a
+    #: reason to refuse — re-running the same pair is how run-to-run variance is
+    #: measured, and the next one takes ``run_seq`` + 1 rather than overwriting.
+    cached: list[CachedComparisonOut]
+    #: What the next run of this Fingerprint would be numbered.
+    next_run_seq: int
+
+
+@router.post("/comparisons/preview", response_model=PreviewOut)
+async def preview_comparison(
+    request: Annotated[PreviewRequest, Body()],
+    session: AsyncSession = Depends(get_db),
+) -> PreviewOut:
+    """Compute the Fingerprint this Comparison would have, and look it up.
+
+    Called as the New Comparison form changes, so a result already on disk is
+    offered *before* anything is pressed rather than discovered twenty minutes
+    later. Nothing is created and no GPU is touched.
+
+    A reused side contributes the Fingerprint of the Run it points at, which is
+    the Fingerprint that Run was executed under — so reusing a Run and re-running
+    the same Model under the same conditions produce the same Comparison
+    Fingerprint, as they should: it is the same experiment either way.
+    """
+    reused = await _resolve_reused_runs(session, request)
+    dataset = await _resolve_dataset(session, request, reused)
+
+    fingerprints: dict[Role, str] = {}
+    for role, side in (
+        (Role.BASELINE, request.baseline),
+        (Role.CANDIDATE, request.candidate),
+    ):
+        if role in reused:
+            fingerprints[role] = reused[role].fingerprint
+            continue
+        record = await resolve_vision_model(side.model_key or "")
+        conditions = side.conditions or request
+        fingerprints[role] = compute_fingerprint(
+            FingerprintParameters(
+                model_key=record.key,
+                model_variant=record.variant,
+                dataset_slug=dataset.slug,
+                dataset_version=dataset.version,
+                dataset_content_hash=dataset.content_hash,
+                temperature=conditions.temperature,
+                seed=conditions.seed,
+                max_tokens=conditions.max_tokens,
+                context_length=conditions.context_length,
+                top_k=conditions.top_k,
+                top_p=conditions.top_p,
+                min_p=conditions.min_p,
+                repeat_penalty=conditions.repeat_penalty,
+                reasoning_effort=str(conditions.reasoning_effort),
+            )
+        )
+
+    fingerprint = compute_comparison_fingerprint(
+        fingerprints[Role.BASELINE], fingerprints[Role.CANDIDATE]
+    )
+
+    matches = list(
+        (
+            await session.execute(
+                select(Comparison)
+                .where(Comparison.fingerprint == fingerprint)
+                .where(Comparison.status == ComparisonStatus.COMPLETED)
+                .order_by(Comparison.created_at.desc())
+                .limit(5)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    total = (
+        await session.execute(
+            select(func.count())
+            .select_from(Comparison)
+            .where(Comparison.fingerprint == fingerprint)
+        )
+    ).scalar_one()
+
+    return PreviewOut(
+        fingerprint=fingerprint,
+        baseline_fingerprint=fingerprints[Role.BASELINE],
+        candidate_fingerprint=fingerprints[Role.CANDIDATE],
+        next_run_seq=int(total) + 1,
+        cached=[
+            CachedComparisonOut(
+                id=row.id,
+                short_id=row.id[:SHORT_ID_CHARS],
+                run_seq=row.run_seq,
+                verdict=str(row.verdict) if row.verdict else None,
+                verdict_summary=_summarise(row),
+                score_delta=round(row.score_delta, 4),
+                created_at=as_utc_iso(row.created_at) or "",
+            )
+            for row in matches
+        ],
+    )
+
+
+def _summarise(comparison: Comparison) -> str:
+    """The stored Verdict as its own sentence, evidence attached."""
+    if not comparison.verdict:
+        return ""
+    paired = (
+        comparison.both_pass_count
+        + comparison.both_fail_count
+        + comparison.fixed_count
+        + comparison.broke_count
+    )
+    return describe_verdict(
+        Verdict(comparison.verdict),
+        Interval(
+            delta=comparison.score_delta,
+            low=comparison.ci_low,
+            high=comparison.ci_high,
+            confidence=comparison.ci_confidence,
+            iterations=comparison.bootstrap_iterations,
+            n=paired,
+        ),
+    )

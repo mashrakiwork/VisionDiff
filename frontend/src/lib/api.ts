@@ -682,6 +682,14 @@ export interface RegressionMatrix {
 
 export interface Comparison {
   id: string;
+  /**
+   * The first eight characters of `id`, as a handle a person can match by eye.
+   *
+   * Same reason a run has one: four comparisons of the same pair over the same
+   * dataset in an afternoon are identical in name, dataset and date, and
+   * `run_seq` counts only those sharing a fingerprint.
+   */
+  short_id: string;
   status: ComparisonStatus;
   /** SHA-256 over both sides' fingerprints, in role order — A vs B is not B vs A. */
   fingerprint: string;
@@ -777,6 +785,19 @@ export const deleteComparison = (id: string) =>
     { method: "DELETE" },
   );
 
+/**
+ * Permanently removes every finished comparison. **Every run is kept.**
+ *
+ * Safe for the same reason deleting one is: a verdict is a conclusion, cheap to
+ * recompute from runs that stay exactly where they were. Only a comparison still
+ * executing is held back.
+ */
+export const deleteAllComparisons = () =>
+  request<{ deleted: number; kept_running: number; runs_kept: number }>(
+    "/comparisons?confirm=true",
+    { method: "DELETE" },
+  );
+
 /** One model's answer to one sample, as the transition explorer shows it. */
 export interface TransitionSide {
   raw_output: string;
@@ -828,6 +849,140 @@ export const getSampleTransitions = (
     limit: number;
   }>(`/comparisons/${comparisonId}/samples${suffix}`);
 };
+
+// --- history ---------------------------------------------------------------------
+
+/** Which kinds of row the archive is showing. */
+export type HistoryKind = "all" | "comparison" | "run";
+
+/**
+ * One row of the archive: a comparison or a run, never both.
+ *
+ * The two are interleaved by `at` rather than kept in separate lists — a
+ * comparison and the runs it created happened seconds apart, and splitting them
+ * makes the reader rebuild that ordering across two scrollbars.
+ */
+export interface HistoryEntry {
+  kind: "comparison" | "run";
+  id: string;
+  at: string;
+  comparison: Comparison | null;
+  run: Run | null;
+}
+
+export interface HistoryPage {
+  entries: HistoryEntry[];
+  /** Rows matching the current filter. */
+  total: number;
+  offset: number;
+  limit: number;
+  /** Archive-wide totals, ignoring the filter, so the kind buttons hold still. */
+  comparison_count: number;
+  run_count: number;
+}
+
+export const getHistory = (
+  params: { offset?: number; limit?: number; kind?: HistoryKind; q?: string } = {},
+) => {
+  const query = new URLSearchParams();
+  if (params.offset) query.set("offset", String(params.offset));
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.kind && params.kind !== "all") query.set("kind", params.kind);
+  if (params.q) query.set("q", params.q);
+  const suffix = query.toString() ? `?${query}` : "";
+  return request<HistoryPage>(`/history${suffix}`);
+};
+
+// --- reports --------------------------------------------------------------------
+
+/** The three export formats. `html` is the self-contained one. */
+export type ReportFormat = "html" | "json" | "csv";
+
+/**
+ * URL of one comparison's report.
+ *
+ * Deliberately a URL rather than a fetch: the browser already knows how to open
+ * a document and how to save a download, and routing several megabytes of
+ * base64-embedded thumbnails through `fetch` into a blob would buy nothing but a
+ * second copy in memory. `<a href>` is the whole client.
+ *
+ * `download` forces a save rather than rendering. Only meaningful for `html` —
+ * CSV is always sent as an attachment, and JSON is served as data.
+ */
+export const reportUrl = (comparisonId: string, format: ReportFormat, download = false) =>
+  `${BASE}/comparisons/${comparisonId}/report.${format}${download ? "?download=true" : ""}`;
+
+/**
+ * One published object, in the shape a real S3 put describes it.
+ *
+ * `simulated` is always true and is rendered, not hidden: the key, the ETag and
+ * the expiring URL are all computed the way the real ones are, which is exactly
+ * why the label has to be there. A realistic key that quietly implied a real
+ * bucket would be the dishonest version of this feature.
+ */
+export interface Publication {
+  id: string;
+  comparison_id: string;
+  export_format: ReportFormat;
+  /** Increments per comparison and format, and is carried in the key's path. */
+  version: number;
+  key: string;
+  /** The key as an `s3://` address, which is how a key is normally quoted. */
+  uri: string;
+  /** MD5 of the body in quotes — what S3 returns for a single-part upload. */
+  etag: string;
+  size_bytes: number;
+  /** Relative, signed and time-limited. Join it to the current origin. */
+  url: string;
+  uploaded_at: string | null;
+  simulated: boolean;
+  bucket: string;
+}
+
+export const publishReport = (comparisonId: string, format: ReportFormat = "html") =>
+  request<Publication>(`/comparisons/${comparisonId}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ export_format: format }),
+  });
+
+export const getPublications = (comparisonId: string) =>
+  request<{ publications: Publication[]; total: number }>(
+    `/comparisons/${comparisonId}/publications`,
+  );
+
+// --- cached comparisons -----------------------------------------------------------
+
+/** A finished comparison that already answers the question being set up. */
+export interface CachedComparison {
+  id: string;
+  short_id: string;
+  run_seq: number;
+  verdict: Verdict | null;
+  verdict_summary: string;
+  score_delta: number;
+  created_at: string;
+}
+
+/**
+ * What running this comparison would be, and whether it has been run before.
+ *
+ * A match is not a reason to refuse. Re-running the same pair is how a model's
+ * run-to-run variance gets measured, and the next one takes `next_run_seq`
+ * rather than overwriting anything — so the banner offers both.
+ */
+export interface ComparisonPreview {
+  fingerprint: string;
+  baseline_fingerprint: string;
+  candidate_fingerprint: string;
+  cached: CachedComparison[];
+  next_run_seq: number;
+}
+
+export const previewComparison = (body: CreateComparisonRequest) =>
+  request<ComparisonPreview>("/comparisons/preview", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 
 /** Every event type the executor publishes. Listened for individually. */
 export const RUN_EVENT_TYPES = [

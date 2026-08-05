@@ -260,3 +260,41 @@ async def test_one_run_can_be_the_side_of_several_comparisons(session: AsyncSess
     assert second.baseline_run_id == shared_run_id
     assert await count(session, Run) == 2
     assert await count(session, Comparison) == 1
+
+
+# --- clearing every comparison ------------------------------------------------
+
+
+async def test_clearing_comparisons_keeps_every_run(session: AsyncSession) -> None:
+    """The bulk control, and the reason it is safe to offer.
+
+    A Verdict is a conclusion, recomputable in milliseconds from Runs that cost
+    minutes of GPU time. So "clear all" here has no equivalent of the Runs
+    list's "kept because something depends on it" — nothing depends on a
+    Comparison, and nothing it deletes is a measurement.
+    """
+    from app.core.glossary import ComparisonStatus
+
+    first = await seed(session, samples=2)
+    second = Comparison(
+        fingerprint="f" * 64,
+        dataset_id=first.dataset_id,
+        status=ComparisonStatus.RUNNING_BASELINE,
+    )
+    session.add(second)
+    await session.commit()
+
+    terminal = [
+        row
+        for row in (await session.execute(select(Comparison))).scalars().all()
+        if ComparisonStatus(row.status).is_terminal
+    ]
+    for row in terminal:
+        await session.delete(row)
+    await session.commit()
+
+    # The unfinished one stays: deleting it would leave its executor writing
+    # transitions against a row that no longer exists.
+    assert await count(session, Comparison) == 1
+    assert await count(session, Run) == 2
+    assert await count(session, Prediction) == 4

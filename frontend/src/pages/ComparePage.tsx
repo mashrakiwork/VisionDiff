@@ -16,6 +16,7 @@ import {
   cancelComparison,
   createComparison,
   DEFAULT_RUN_PARAMETERS,
+  deleteAllComparisons,
   deleteComparison,
   getComparison,
   getComparisons,
@@ -23,16 +24,21 @@ import {
   getModels,
   getRunnerState,
   getRuns,
+  previewComparison,
   TERMINAL_COMPARISON_STATUSES,
   type Comparison,
   type ComparisonSideRequest,
   type ComparisonStatus,
+  type HistoryKind,
   type Model,
   type Run,
   type RunParameters,
   type Transition,
 } from "@/lib/api";
+import { CachedComparisonBanner } from "@/components/CachedComparisonBanner";
 import { RegressionMatrix } from "@/components/RegressionMatrix";
+import { ReportExport } from "@/components/ReportExport";
+import { SeeAllInHistory } from "@/components/SeeAllInHistory";
 import { RunConsole } from "@/components/RunConsole";
 import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { TransitionTable } from "@/components/TransitionTable";
@@ -60,20 +66,38 @@ import { formatDuration } from "@/lib/format";
  * mid-run returns to the console rather than to the form, and a finished report
  * is linkable.
  */
+/**
+ * How many comparisons the list below the form shows.
+ *
+ * Short on purpose, for the same reason as the Runs page's: this screen is for
+ * setting up a comparison and watching it, and the archive is one nav item away
+ * with search and paging already built. Two lists of the same rows is how they
+ * end up disagreeing about what exists.
+ */
+const RECENT_COMPARISONS = 5;
+
 export function ComparePage({
   section,
   onSectionChange,
+  backLink,
+  onOpenHistory,
 }: {
   section: string;
   onSectionChange: (section: string) => void;
+  /** Where to return to, when this comparison was opened from somewhere else. */
+  backLink?: { label: string; onClick: () => void };
+  onOpenHistory: (kind: HistoryKind) => void;
 }) {
   return section ? (
     <div className="space-y-5">
-      <BackLink label="All comparisons" onClick={() => onSectionChange("")} />
+      <BackLink
+        label={backLink?.label ?? "All comparisons"}
+        onClick={backLink?.onClick ?? (() => onSectionChange(""))}
+      />
       <ComparisonDetail comparisonId={section} />
     </div>
   ) : (
-    <NewComparison onStarted={onSectionChange} />
+    <NewComparison onStarted={onSectionChange} onOpenHistory={onOpenHistory} />
   );
 }
 
@@ -97,7 +121,13 @@ const EMPTY_SIDE: SideState = {
   params: DEFAULT_RUN_PARAMETERS,
 };
 
-function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
+function NewComparison({
+  onStarted,
+  onOpenHistory,
+}: {
+  onStarted: (id: string) => void;
+  onOpenHistory: (kind: HistoryKind) => void;
+}) {
   const queryClient = useQueryClient();
   const [baseline, setBaseline] = useState<SideState>(EMPTY_SIDE);
   const [candidate, setCandidate] = useState<SideState>(EMPTY_SIDE);
@@ -113,7 +143,7 @@ function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
   const runs = useQuery({ queryKey: ["runs"], queryFn: () => getRuns(200) });
   const comparisons = useQuery({
     queryKey: ["comparisons"],
-    queryFn: () => getComparisons(20),
+    queryFn: () => getComparisons(RECENT_COMPARISONS),
     // Polls only while something is running, so an idle page is silent.
     refetchInterval: (query) =>
       query.state.data?.comparisons.some(
@@ -155,14 +185,41 @@ function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
 
   const bothReused = baseline.mode === "reuse" && candidate.mode === "reuse";
 
+  const chosen = (side: SideState) => (side.mode === "reuse" ? side.runId : side.modelKey);
+  const sameRun = bothReused && baseline.runId && baseline.runId === candidate.runId;
+  const selectionReady = Boolean(chosen(baseline) && chosen(candidate) && effectiveDataset);
+
+  // The exact body the button would send. Shared with the cache lookup so the
+  // fingerprint previewed is the fingerprint that would be created — a preview
+  // built from different fields would answer about a different experiment.
+  const proposed = {
+    dataset_slug: effectiveDataset,
+    ...shared,
+    baseline: sideRequest(baseline, perSideParams),
+    candidate: sideRequest(candidate, perSideParams),
+  };
+
+  /**
+   * Fingerprint the pending selection and look it up.
+   *
+   * Keyed on the request body, so it re-runs when any option changes and is
+   * served from cache when one changes back. Errors are swallowed on purpose:
+   * this is an optional convenience, and a model that cannot be resolved will
+   * produce a real, actionable error on the Compare button a moment later.
+   */
+  const preview = useQuery({
+    queryKey: ["comparison-preview", JSON.stringify(proposed)],
+    queryFn: () => previewComparison(proposed),
+    enabled: selectionReady && !sameRun,
+    retry: false,
+    // A fingerprint is a pure function of the selection, so a repeat lookup for
+    // an unchanged form is waste. Not `Infinity`: a comparison finished in
+    // another tab should start showing up here without a reload.
+    staleTime: 30_000,
+  });
+
   const start = useMutation({
-    mutationFn: () =>
-      createComparison({
-        dataset_slug: effectiveDataset,
-        ...shared,
-        baseline: sideRequest(baseline, perSideParams),
-        candidate: sideRequest(candidate, perSideParams),
-      }),
+    mutationFn: () => createComparison(proposed),
     onSuccess: (comparison) => {
       // Without this the list still holds its pre-creation copy, and coming back
       // from the report shows a stale page until a background refetch lands —
@@ -182,10 +239,8 @@ function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
     Boolean(baseline.modelKey) &&
     baseline.modelKey === candidate.modelKey;
 
-  const chosen = (side: SideState) => (side.mode === "reuse" ? side.runId : side.modelKey);
-  const sameRun = bothReused && baseline.runId && baseline.runId === candidate.runId;
   const ready =
-    Boolean(chosen(baseline) && chosen(candidate) && effectiveDataset) &&
+    selectionReady &&
     !sameRun &&
     // Two finished runs need no GPU at all, so a busy runner is no obstacle.
     (bothReused || !busy) &&
@@ -291,6 +346,12 @@ function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
           </p>
         )}
 
+        {/* Above the button, not below it: a result already on disk is only
+            useful if it is offered before the twenty minutes are spent. */}
+        {preview.data && preview.data.cached.length > 0 && (
+          <CachedComparisonBanner preview={preview.data} onOpen={onStarted} />
+        )}
+
         <button
           onClick={() => start.mutate()}
           disabled={!ready}
@@ -325,7 +386,18 @@ function NewComparison({ onStarted }: { onStarted: (id: string) => void }) {
       </div>
 
       <section className="space-y-2">
-        <h2 className="text-sm font-medium text-ink-1">Recent comparisons</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-medium text-ink-1">Recent comparisons</h2>
+          <div className="flex items-center gap-1">
+            <SeeAllInHistory
+              total={comparisons.data?.total ?? 0}
+              shown={RECENT_COMPARISONS}
+              kind="comparison"
+              onOpen={onOpenHistory}
+            />
+            {(comparisons.data?.comparisons.length ?? 0) > 0 && <ClearAllComparisons />}
+          </div>
+        </div>
         {comparisons.data && comparisons.data.comparisons.length === 0 && (
           <p className="rounded-xl border border-dashed border-surface-3 px-6 py-10 text-center text-sm text-ink-2">
             Nothing has been compared yet.
@@ -641,11 +713,18 @@ function ComparisonRow({ comparison, onOpen }: { comparison: Comparison; onOpen:
       ) : (
         <div className={`pointer-events-none relative gap-3 px-4 py-3 ${ROW_GRID}`}>
           <ComparisonStatusIcon status={comparison.status} />
-          <span className="min-w-0 truncate text-sm text-ink-1">
-            {comparison.baseline?.model_display_name ?? "—"}
-            <span className="text-ink-3"> vs </span>
-            {comparison.candidate?.model_display_name ?? "—"}
-            <span className="text-ink-3"> over {comparison.dataset_slug}</span>
+          <span className="flex min-w-0 items-baseline text-sm text-ink-1">
+            {/* A margin rather than a space: the id is monospaced and the model
+                name is not, so a word space between them reads as one token. */}
+            <span className="mr-2.5 shrink-0 font-mono text-[0.6875rem] text-ink-3">
+              {comparison.short_id}
+            </span>
+            <span className="min-w-0 truncate">
+              {comparison.baseline?.model_display_name ?? "—"}
+              <span className="text-ink-3"> vs </span>
+              {comparison.candidate?.model_display_name ?? "—"}
+              <span className="text-ink-3"> over {comparison.dataset_slug}</span>
+            </span>
           </span>
 
           {/* One track whether it holds a verdict or a phase, so the date and
@@ -696,6 +775,71 @@ function ComparisonRow({ comparison, onOpen }: { comparison: Comparison; onOpen:
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * Clears every finished Comparison. Every run is kept.
+ *
+ * The counterpart of "clear all runs", and safe for the same reason deleting one
+ * comparison is: a verdict is a conclusion, cheap to recompute from runs that
+ * stay exactly where they were. So there is no equivalent of the runs list's
+ * "kept because something uses it" — nothing depends on a comparison.
+ */
+function ClearAllComparisons() {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+
+  const clear = useMutation({
+    mutationFn: deleteAllComparisons,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
+      // Every run's "in N comparisons" count just changed.
+      queryClient.invalidateQueries({ queryKey: ["runs"] });
+      queryClient.invalidateQueries({ queryKey: ["history"] });
+      setConfirming(false);
+    },
+  });
+
+  if (!confirming) {
+    return (
+      <button
+        onClick={() => setConfirming(true)}
+        className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-3 hover:bg-surface-2 hover:text-[var(--color-regress)]"
+      >
+        <Trash2 size="0.75rem" />
+        Clear all
+      </button>
+    );
+  }
+
+  return (
+    <span className="flex items-center gap-2">
+      <span
+        className="text-xs text-ink-2"
+        title="Only the verdicts and their transitions go. Both runs behind every one of them are kept, on the Runs page, ready to be compared again — recomputing a conclusion costs milliseconds, re-measuring it costs the GPU."
+      >
+        Delete every finished comparison? All runs are kept.
+      </span>
+      <button
+        onClick={() => clear.mutate()}
+        disabled={clear.isPending}
+        className="rounded-md bg-[var(--color-regress)] px-2.5 py-1 text-xs font-medium text-surface-0 hover:opacity-90 disabled:opacity-50"
+      >
+        Delete all
+      </button>
+      <button
+        onClick={() => setConfirming(false)}
+        className="rounded-md bg-surface-2 px-2.5 py-1 text-xs text-ink-1 hover:bg-surface-3"
+      >
+        Cancel
+      </button>
+      {clear.error && (
+        <span className="text-xs text-[var(--color-regress)]">
+          {clear.error instanceof ApiError ? clear.error.message : "Could not clear."}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -865,6 +1009,10 @@ function ComparisonDetail({ comparisonId }: { comparisonId: string }) {
             onSelect={setTransition}
           />
           <SideBySide comparison={comparison} />
+          {/* Above the sample list rather than below it: 120 samples is a long
+              scroll, and a control someone has to reach the bottom to find is a
+              control most people never find. */}
+          <ReportExport comparison={comparison} />
           <section className="space-y-2">
             <h2 className="text-sm font-medium text-ink-1">Samples</h2>
             <TransitionTable
@@ -1156,6 +1304,7 @@ function Provenance({ comparison }: { comparison: Comparison }) {
           }
           mono
         />
+        <Entry label="Comparison" value={comparison.short_id} mono />
         <Entry label="Comparison fingerprint" value={comparison.fingerprint} mono />
         <Entry label="Baseline fingerprint" value={comparison.baseline?.fingerprint ?? "—"} mono />
         <Entry

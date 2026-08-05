@@ -126,6 +126,19 @@ class RunNotComparableError(VisionDiffError):
     code = "run_not_comparable"
 
 
+class ReportNotAvailableError(VisionDiffError):
+    """A Report was requested for a Comparison that has no Verdict to report.
+
+    A Report leads with a Verdict and its confidence interval. A Comparison that
+    failed or was cancelled has neither — one of its Runs stopped part-way — and
+    exporting a file headed ``NO CHANGE`` over a Dataset nobody finished would be
+    a confident claim about a measurement that was never taken.
+    """
+
+    http_status = status.HTTP_409_CONFLICT
+    code = "report_not_available"
+
+
 class RunnerBusyError(VisionDiffError):
     """Another Comparison holds the sequential execution lock.
 

@@ -27,6 +27,21 @@ export type Page = (typeof PAGES)[number];
 export const MODEL_SECTIONS = ["installed", "available"] as const;
 export type ModelSection = (typeof MODEL_SECTIONS)[number];
 
+/**
+ * Query parameter naming the route a detail view should return to.
+ *
+ * A run opened from History has to go back to History — with its filter, its
+ * search and its page intact — not to the Runs tab, which is not where the
+ * reader was. The origin cannot be inferred from the destination: `#/runs/<id>`
+ * is reachable from two places and looks identical from both.
+ *
+ * The whole return hash is carried rather than a `from=history` flag, because a
+ * flag can only get you back to the *page*, and the state worth preserving is
+ * the filtered list. It round-trips a pasted link too, where the browser's own
+ * back button has nothing to return to.
+ */
+export const RETURN_PARAM = "back";
+
 export interface Route {
   page: Page;
   /** Page-specific sub-view. Validated by the consuming page, not here. */
@@ -85,6 +100,40 @@ export function buildHash({ page, section, params }: Route): string {
 
   const suffix = query.toString();
   return suffix ? `${path}?${suffix}` : path;
+}
+
+/** Where a detail view's back link should go, and what it should be called. */
+export interface ReturnRoute {
+  hash: string;
+  label: string;
+}
+
+const PAGE_LABELS: Record<Page, string> = {
+  models: "models",
+  datasets: "datasets",
+  runs: "runs",
+  compare: "comparisons",
+  history: "history",
+};
+
+/**
+ * Read {@link RETURN_PARAM} off a route, if it names somewhere real.
+ *
+ * Validated rather than trusted: the value comes from the address bar, it is fed
+ * straight back into `location.hash`, and anything not starting with `#/` is
+ * discarded so the parameter cannot be used to send someone elsewhere.
+ */
+export function returnRoute(route: Route): ReturnRoute | undefined {
+  const raw = route.params[RETURN_PARAM];
+  if (!raw || !raw.startsWith("#/")) return undefined;
+
+  const target = parseHash(raw);
+  return { hash: raw, label: `Back to ${PAGE_LABELS[target.page]}` };
+}
+
+/** Jump to a hash built elsewhere. Used only by {@link returnRoute}'s consumers. */
+export function goToHash(hash: string): void {
+  window.location.hash = hash;
 }
 
 /** Read the current route and navigate, staying in sync with browser history. */
