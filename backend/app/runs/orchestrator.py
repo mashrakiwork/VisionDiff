@@ -28,7 +28,7 @@ from datetime import datetime
 
 from app.core.errors import RunnerBusyError
 from app.core.logging import get_logger
-from app.db.base import utcnow
+from app.db.base import as_utc_iso, utcnow
 
 log = get_logger(__name__)
 
@@ -61,7 +61,7 @@ class RunnerState:
             "comparison_id": self.comparison_id,
             "model_key": self.model_key,
             "detail": self.detail,
-            "since": self.since.isoformat() if self.since else None,
+            "since": as_utc_iso(self.since),
             "resident_models": sorted(self.resident_models),
         }
 

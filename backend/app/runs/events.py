@@ -28,7 +28,7 @@ from datetime import datetime
 from typing import Any
 
 from app.core.logging import get_logger
-from app.db.base import utcnow
+from app.db.base import as_utc_iso, utcnow
 
 log = get_logger(__name__)
 
@@ -63,7 +63,9 @@ class RunEvent:
             "run_id": self.run_id,
             "seq": self.seq,
             "type": self.type,
-            "at": self.at.isoformat(),
+            # Already tz-aware here, but routed through the same helper as the
+            # database-backed timestamps so every wire format stays identical.
+            "at": as_utc_iso(self.at),
             **self.data,
         }
 

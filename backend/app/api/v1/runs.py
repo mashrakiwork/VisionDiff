@@ -32,6 +32,7 @@ from app.core.errors import (
 )
 from app.core.glossary import ReasoningEffort, RunStatus
 from app.core.logging import get_logger
+from app.db.base import as_utc_iso
 from app.db.models import Dataset, Prediction, Run, Sample
 from app.db.session import get_db
 from app.lmstudio.client import LMStudioClient
@@ -209,9 +210,11 @@ class RunOut(BaseModel):
             total_wall_clock_ms=round(run.total_wall_clock_ms, 1),
             scorecard=run.scorecard or {},
             environment=run.environment or {},
-            created_at=run.created_at.isoformat(),
-            started_at=run.started_at.isoformat() if run.started_at else None,
-            completed_at=run.completed_at.isoformat() if run.completed_at else None,
+            # Not `.isoformat()`: these come back naive from SQLite, and a
+            # timestamp without an offset is read as local time by the browser.
+            created_at=as_utc_iso(run.created_at) or "",
+            started_at=as_utc_iso(run.started_at),
+            completed_at=as_utc_iso(run.completed_at),
         )
 
 
@@ -237,7 +240,7 @@ async def runner_state() -> RunnerStateOut:
         run_id=state.run_id,
         model_key=state.model_key,
         detail=state.detail,
-        since=state.since.isoformat() if state.since else None,
+        since=as_utc_iso(state.since),
     )
 
 
