@@ -113,11 +113,12 @@ def _sampler_for(run: Run) -> Sampler:
 
 
 async def execute_run(run_id: str, settings: Settings | None = None) -> None:
-    """Run the state machine to a terminal status. Never raises.
+    """Take the GPU and run one Run to a terminal status. Never raises.
 
-    Failures are written to the Run row and published as a ``failed`` event,
-    because the caller is a fire-and-forget background task and an exception
-    escaping here would vanish into the event loop's exception handler.
+    The entry point for a standalone Run — the Runs page. A Comparison does not
+    come through here: it holds the runner across *both* of its Runs and calls
+    :func:`execute_run_locked` twice, so the card is never released between the
+    Baseline and the Candidate.
     """
     settings = settings or get_settings()
     from app.db.session import get_session_factory
@@ -128,32 +129,56 @@ async def execute_run(run_id: str, settings: Settings | None = None) -> None:
             log.error("execute_run_missing", run_id=run_id)
             return
 
-        try:
-            async with orchestrator.acquire_runner(
-                run_id, run_id=run_id, detail=f"Running {run.model_key}"
-            ):
-                await _execute(session, run, settings)
-        except RunCancelledError:
-            await _finish(session, run, RunStatus.CANCELLED, "Cancelled from the Run Console.")
-            events.publish(run_id, "cancelled", message="Cancelled.")
-        except VisionDiffError as exc:
-            await _finish(session, run, RunStatus.FAILED, exc.message)
-            events.publish(run_id, "failed", message=exc.message, remedy=exc.remedy)
-            log.error("run_failed", run_id=run_id, error=exc.message)
-        except Exception as exc:
-            message = f"{type(exc).__name__}: {exc}"
-            await _finish(session, run, RunStatus.FAILED, message)
-            events.publish(run_id, "failed", message=message)
-            log.exception("run_crashed", run_id=run_id)
+        async with orchestrator.acquire_runner(
+            run_id, run_id=run_id, detail=f"Running {run.model_key}"
+        ):
+            await execute_run_locked(session, run, settings, owner_id=run_id)
 
 
-async def _execute(session: AsyncSession, run: Run, settings: Settings) -> None:
+async def execute_run_locked(
+    session: AsyncSession, run: Run, settings: Settings, *, owner_id: str
+) -> RunStatus:
+    """Run the state machine, assuming the caller already holds the runner.
+
+    Never raises: failures are written to the Run row and published as a
+    ``failed`` event, because every caller is a fire-and-forget background task
+    and an exception escaping here would vanish into the event loop's exception
+    handler. The terminal status is returned instead, which is what lets a
+    Comparison stop before its Candidate rather than diffing against a Baseline
+    that failed.
+
+    ``owner_id`` is who a cancellation would be addressed to: the Run's own id
+    for a standalone Run, the Comparison's id when it owns the lock. Cancelling
+    either is honoured — a Run inside a Comparison can be stopped from its own
+    console, and stopping the Comparison stops whichever Run is executing.
+    """
+    try:
+        await _execute(session, run, settings, owner_id)
+        return RunStatus(run.status)
+    except RunCancelledError:
+        await _finish(session, run, RunStatus.CANCELLED, "Cancelled from the Run Console.")
+        events.publish(run.id, "cancelled", message="Cancelled.")
+        return RunStatus.CANCELLED
+    except VisionDiffError as exc:
+        await _finish(session, run, RunStatus.FAILED, exc.message)
+        events.publish(run.id, "failed", message=exc.message, remedy=exc.remedy)
+        log.error("run_failed", run_id=run.id, error=exc.message)
+        return RunStatus.FAILED
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}"
+        await _finish(session, run, RunStatus.FAILED, message)
+        events.publish(run.id, "failed", message=message)
+        log.exception("run_crashed", run_id=run.id)
+        return RunStatus.FAILED
+
+
+async def _execute(session: AsyncSession, run: Run, settings: Settings, owner_id: str) -> None:
     prepared = await _preflight(session, run, settings)
 
     async with LMStudioClient(settings) as client:
         await _load(session, client, run)
         await _warm_up(session, client, run, prepared, settings)
-        await _infer_all(session, client, run, prepared, settings)
+        await _infer_all(session, client, run, prepared, settings, owner_id)
         await _unload(session, client, run)
 
     await _score_and_finish(session, run, prepared)
@@ -319,12 +344,17 @@ async def _infer_all(
     run: Run,
     prepared: _Prepared,
     settings: Settings,
+    owner_id: str,
 ) -> None:
     await _set_status(session, run, RunStatus.INFERRING)
     total = len(prepared.samples)
 
     for index, sample in enumerate(prepared.samples):
-        if orchestrator.is_cancelled(run.id):
+        # Both ids are checked: inside a Comparison the lock is held by the
+        # Comparison, but the Run still has its own console with its own cancel
+        # button, and a cancel that silently did nothing would be worse than not
+        # offering it.
+        if orchestrator.is_cancelled(run.id) or orchestrator.is_cancelled(owner_id):
             raise RunCancelledError
 
         prediction = await _infer_one(client, run, sample, prepared.package, settings)

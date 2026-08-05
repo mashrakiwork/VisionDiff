@@ -225,7 +225,7 @@ Every Scorer is versioned (`scorer_version`) and feeds the Fingerprint, so chang
 > so what is implemented is mean 1–4-gram F1. Naming it after CIDEr would imply a
 > comparability with published numbers that it does not have.
 
-### 3.5 Comparison & Verdict
+### 3.5 Comparison & Verdict ✅ **built**
 
 Per Sample → **Transition**: `both_pass` / `both_fail` / `fixed` / `broke`.
 
@@ -236,6 +236,35 @@ Overall Verdict uses a **bootstrap confidence interval on the score delta** (not
 - `NO CHANGE` — CI straddles 0 → reported as *"no statistically significant difference (n=120, 95% CI [-0.03, +0.05])"*
 
 That statistical honesty is the point: a benchmark that cannot report *no difference* will always find one.
+
+> **Three decisions taken while building it.**
+>
+> *The bootstrap is paired and seeded.* Both Runs answer the same Samples, so what
+> is resampled is the per-Sample difference rather than two independent means —
+> pairing removes each Sample's own difficulty from the estimate. The seed is a
+> fixed constant, so re-deriving a Report from the same stored Predictions gives
+> identical bounds; an interval that moved on each recomputation would undermine
+> the precision it is quoted at.
+>
+> *The Regression Matrix carries a second test.* A two-sided **exact McNemar** over
+> the discordant cells, which asks a different question from the CI: whether the
+> `fixed`/`broke` split is more lopsided than a coin. Exact rather than
+> chi-square, because 120 Samples routinely yield three or four disagreements and
+> the approximation breaks down there.
+>
+> *A side may be a Run that already finished.* Runs are first-class: one is a
+> measurement costing minutes of GPU time, it can serve any number of
+> Comparisons, and re-taking it to answer a question already on disk is waste.
+> With both sides reused no GPU is taken at all. The cost is adjacency — outputs
+> are not deterministic at temperature 0, so two Runs recorded weeks apart carry
+> different machine states — which the Report discloses rather than assumes away.
+> The same reasoning makes ownership inexpressible, so deleting a Comparison
+> keeps its Runs and deleting a Run keeps the Verdicts it contributed to.
+>
+> *Conditions are shared by default, overridable per side.* Forcing them equal is
+> not automatically fairer: a reasoning Model held to a terse Model's budget is
+> cut off before answering and scores zero, which measures the budget. Any
+> divergence is computed from the two stored Runs and named on the Verdict.
 
 ---
 
@@ -340,7 +369,7 @@ Contents:
 | **M1** | Model Catalog ✅ **done** | Vision filtering, NVML probe, Fit Estimator, guarded delete, React shell + Models page, setup/start/stop scripts | 2–3 |
 | **M2** | Datasets ✅ **done** | Content-hashed registry + loader, ffmpeg normalization, 4 generated mini-datasets (460 samples), gallery + sample browser, validating import | 2 |
 | **M3** | Runner ✅ **done** | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume, full per-Run sampler | 3 |
-| **M4** | Comparison | Differ, Verdict + bootstrap CI, Regression Matrix, Sample Explorer | 2–3 |
+| **M4** | Comparison ✅ **done** | Two-Run executor under one lock, differ, paired bootstrap CI + exact McNemar, Verdict, Regression Matrix, side-by-side scorecards, Transition explorer | 2–3 |
 | **M5** | Reporting | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
 | **M6** | Polish | README, GIF, setup/start `.bat`, seeded demo data, accessibility, final QA | 2 |
 

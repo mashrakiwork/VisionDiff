@@ -420,11 +420,35 @@ export const PROMPT_HEADROOM_TOKENS = 1024;
 
 export interface Run {
   id: string;
+  /**
+   * The first eight characters of `id`, as a handle a person can match by eye.
+   *
+   * Nothing else does the job: `run_seq` counts runs sharing a *fingerprint*, so
+   * two runs at different settings are both `#1`, and the model, dataset and
+   * date are identical across an afternoon of re-runs.
+   */
+  short_id: string;
   status: RunStatus;
   /** SHA-256 run identity. Same inputs, same fingerprint — see the report's provenance. */
   fingerprint: string;
   run_seq: number;
   error_message: string;
+
+  /**
+   * The comparison this run was *created* for. Provenance only — a run outlives
+   * it and can be reused as a side of any number of later comparisons.
+   */
+  comparison_id: string | null;
+  role: "baseline" | "candidate" | null;
+
+  /**
+   * How many comparisons currently use this run as a side.
+   *
+   * Shown before deleting one: those comparisons keep their verdict and their
+   * transitions, which stay true of the measurements that were taken, and lose
+   * only this side's raw answers.
+   */
+  comparison_count: number;
 
   model_key: string;
   model_display_name: string;
@@ -499,16 +523,32 @@ export const cancelRun = (runId: string) =>
     method: "POST",
   });
 
-/** Permanently removes the Run row and every Prediction under it. */
+/**
+ * Permanently removes the Run row and every Prediction under it.
+ *
+ * Permitted even when comparisons use it. They keep their verdict, matrix and
+ * per-sample transitions — all still true of the measurements that were taken —
+ * and lose this side's raw answers; `comparisons_affected` says how many.
+ */
 export const deleteRun = (runId: string) =>
-  request<{ run_id: string; deleted: boolean; predictions_deleted: number }>(
-    `/runs/${runId}?confirm=true`,
-    { method: "DELETE" },
-  );
+  request<{
+    run_id: string;
+    deleted: boolean;
+    predictions_deleted: number;
+    comparisons_affected: number;
+  }>(`/runs/${runId}?confirm=true`, { method: "DELETE" });
 
-/** Permanently removes every finished Run. A run in progress is left alone. */
+/**
+ * Permanently removes every finished Run no comparison is using.
+ *
+ * A run still executing is left alone, and so is one some comparison uses as a
+ * side — deletable individually, where the cost is shown and decided, but not
+ * swept up by a control pressed casually to tidy a list.
+ */
 export const deleteAllRuns = () =>
-  request<{ deleted: number; kept_running: number }>("/runs?confirm=true", { method: "DELETE" });
+  request<{ deleted: number; kept_running: number; kept_compared: number }>("/runs?confirm=true", {
+    method: "DELETE",
+  });
 
 export interface RunPrediction {
   sample_id: string;
@@ -596,6 +636,198 @@ export function subscribeToRun(
 
   return () => source.close();
 }
+
+// --- comparisons ---------------------------------------------------------------
+
+/** Mirrors `app.core.glossary.ComparisonStatus`. */
+export type ComparisonStatus =
+  | "queued"
+  | "running_baseline"
+  | "running_candidate"
+  | "diffing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export const TERMINAL_COMPARISON_STATUSES: readonly ComparisonStatus[] = [
+  "completed",
+  "failed",
+  "cancelled",
+];
+
+/** Mirrors `app.core.glossary.Verdict`. */
+export type Verdict = "improvement" | "regression" | "no_change";
+
+/** Mirrors `app.core.glossary.Transition`. The four cells of the matrix. */
+export type Transition = "both_pass" | "both_fail" | "fixed" | "broke";
+
+export interface RegressionMatrix {
+  both_pass: number;
+  both_fail: number;
+  fixed: number;
+  broke: number;
+  /** Samples both runs answered. The denominator for every cell. */
+  paired: number;
+  /** Samples the two models disagreed on — the only ones carrying information. */
+  discordant: number;
+  /**
+   * Two-sided exact McNemar p-value over `fixed` against `broke`.
+   *
+   * A different question from the confidence interval: that one asks how far the
+   * mean score could have moved, this asks whether the split between what the
+   * candidate fixed and what it broke is more lopsided than a coin.
+   */
+  discordant_p_value: number;
+}
+
+export interface Comparison {
+  id: string;
+  status: ComparisonStatus;
+  /** SHA-256 over both sides' fingerprints, in role order — A vs B is not B vs A. */
+  fingerprint: string;
+  run_seq: number;
+  error_message: string;
+
+  dataset_slug: string;
+  dataset_version: string;
+  sample_count: number;
+
+  baseline: Run | null;
+  candidate: Run | null;
+
+  /** Whether each side was an existing run rather than one this comparison ran. */
+  baseline_reused: boolean;
+  candidate_reused: boolean;
+
+  /**
+   * Whether both sides decoded under identical conditions.
+   *
+   * Usually true. When it is not, the difference is a real confound the verdict
+   * has to be read against, so `condition_differences` names the parameters
+   * rather than leaving the reader to diff two provenance blocks by eye.
+   */
+  conditions_match: boolean;
+  condition_differences: string[];
+
+  verdict: Verdict | null;
+  /** The verdict with its interval and denominator attached. Rendered verbatim. */
+  verdict_summary: string;
+  score_delta: number;
+  ci_low: number;
+  ci_high: number;
+  ci_confidence: number;
+  bootstrap_iterations: number;
+
+  matrix: RegressionMatrix;
+
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+/**
+ * One half of a comparison: a model to run now, or a run already finished.
+ *
+ * Exactly one of `model_key` and `run_id` may be set. Reusing a finished run is
+ * not a shortcut — a run *is* the measurement and it cost real GPU time — but it
+ * gives up adjacency, since two runs recorded weeks apart saw whatever the
+ * machine was doing at the time. The report says which sides were reused rather
+ * than assuming the question away.
+ *
+ * `conditions` overrides the shared parameters for this side. Ignored when
+ * `run_id` is given: a finished run already ran under conditions of its own.
+ */
+export interface ComparisonSideRequest {
+  model_key?: string;
+  run_id?: string;
+  conditions?: RunParameters;
+}
+
+export interface CreateComparisonRequest extends Partial<RunParameters> {
+  baseline: ComparisonSideRequest;
+  candidate: ComparisonSideRequest;
+  /** Optional when a side reuses a run — that run carries its own dataset. */
+  dataset_slug?: string;
+}
+
+export const createComparison = (body: CreateComparisonRequest) =>
+  request<Comparison>("/comparisons", { method: "POST", body: JSON.stringify(body) });
+
+export const getComparisons = (limit = 50) =>
+  request<{ comparisons: Comparison[]; total: number }>(`/comparisons?limit=${limit}`);
+
+export const getComparison = (id: string) => request<Comparison>(`/comparisons/${id}`);
+
+export const cancelComparison = (id: string) =>
+  request<{ comparison_id: string; cancelled: boolean; reason?: string }>(
+    `/comparisons/${id}/cancel`,
+    { method: "POST" },
+  );
+
+/**
+ * Permanently removes the comparison and its transitions. **The runs are kept.**
+ *
+ * A run is a measurement that cost minutes of GPU time and can be a side of any
+ * number of later comparisons. Deleting a conclusion is cheap to redo; deleting
+ * the evidence is not. The runs are detached and stay on the Runs page.
+ */
+export const deleteComparison = (id: string) =>
+  request<{ comparison_id: string; deleted: boolean; runs_kept: number }>(
+    `/comparisons/${id}?confirm=true`,
+    { method: "DELETE" },
+  );
+
+/** One model's answer to one sample, as the transition explorer shows it. */
+export interface TransitionSide {
+  raw_output: string;
+  parsed_output: unknown;
+  score: number;
+  outcome: "pass" | "fail";
+  scorer_name: string;
+  score_detail: Record<string, unknown>;
+  latency_ms: number;
+  ttft_ms: number;
+  tokens_out: number;
+  error_message: string;
+}
+
+export interface SampleTransition {
+  sample_id: string;
+  ordinal: number;
+  task_type: string;
+  prompt: string;
+  images: string[];
+  ground_truth: unknown;
+  difficulty: string;
+
+  transition: Transition;
+  baseline_score: number;
+  candidate_score: number;
+  score_delta: number;
+  /** Candidate minus baseline. Positive means the candidate was slower. */
+  latency_delta_ms: number;
+
+  baseline: TransitionSide | null;
+  candidate: TransitionSide | null;
+}
+
+export const getSampleTransitions = (
+  comparisonId: string,
+  params: { offset?: number; limit?: number; transition?: Transition | "" } = {},
+) => {
+  const query = new URLSearchParams();
+  if (params.offset) query.set("offset", String(params.offset));
+  if (params.limit) query.set("limit", String(params.limit));
+  if (params.transition) query.set("transition", params.transition);
+  const suffix = query.toString() ? `?${query}` : "";
+  return request<{
+    comparison_id: string;
+    samples: SampleTransition[];
+    total: number;
+    offset: number;
+    limit: number;
+  }>(`/comparisons/${comparisonId}/samples${suffix}`);
+};
 
 /** Every event type the executor publishes. Listened for individually. */
 export const RUN_EVENT_TYPES = [

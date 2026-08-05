@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   CheckCircle2,
-  ChevronRight,
   CircleSlash,
   Loader2,
   Play,
@@ -24,15 +23,14 @@ import {
   getPredictions,
   getRunnerState,
   getRuns,
-  PROMPT_HEADROOM_TOKENS,
   TERMINAL_RUN_STATUSES,
   type Model,
-  type ReasoningEffort,
   type Run,
   type RunParameters,
 } from "@/lib/api";
 import { PredictionTable } from "@/components/PredictionTable";
 import { RunConsole } from "@/components/RunConsole";
+import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { RunScorecard } from "@/components/RunScorecard";
 import { formatDuration } from "@/lib/format";
 
@@ -237,251 +235,16 @@ function NewRun({ onStarted }: { onStarted: (runId: string) => void }) {
 }
 
 /**
- * The run's decode parameters, editable.
+ * The column tracks every run row shares.
  *
- * These are conditions, not app policy. VisionDiff compares models; it should not
- * quietly decide how much room they get to answer in. A model that needs four
- * thousand tokens to count triangles is expensive, and that is a result worth
- * recording — not something to hide behind a cap someone else chose.
- *
- * What VisionDiff does insist on is that the conditions are *fixed and stated*.
- * They feed the run fingerprint, so two runs at different settings are correctly
- * not interchangeable, and they appear in the report's provenance. Both sides of
- * a comparison must share them, which is why they belong to the run rather than
- * to the model — a candidate given a bigger budget than the baseline would not be
- * a comparison at all.
- *
- * Collapsed by default: the defaults are reproducible and fine for most work, and
- * a form that opens with four numeric fields invites fiddling with settings the
- * reader does not yet have a reason to change.
+ * Each row is its own grid, so every track but the title must be a fixed length:
+ * an `auto` track sizes to that row's own content, which is the flex behaviour
+ * this replaced — a row with a comparison badge pushed its score and date
+ * somewhere different from a row without one, and a column of numbers that does
+ * not share an edge is hard to read down.
  */
-/** LM Studio's accepted values, plus our `default` meaning "send nothing". */
-const REASONING_EFFORTS: readonly ReasoningEffort[] = [
-  "default",
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-];
-
-function RunParametersPanel({
-  value,
-  onChange,
-}: {
-  value: RunParameters;
-  onChange: (next: RunParameters) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const modified = (Object.keys(value) as (keyof RunParameters)[]).filter(
-    (key) => value[key] !== DEFAULT_RUN_PARAMETERS[key],
-  );
-
-  const set = (key: keyof RunParameters, raw: string) => {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed)) onChange({ ...value, [key]: parsed });
-  };
-
-  // The backend rejects this rather than clamping, because clamping would run the
-  // comparison under conditions nobody chose and then fingerprint them as though
-  // they had. Said here too, so the reason arrives before the request does.
-  const budgetOverflows = value.max_tokens + PROMPT_HEADROOM_TOKENS > value.context_length;
-
-  return (
-    <div className="mt-3 rounded-lg border border-surface-2 bg-surface-0/40">
-      <button
-        onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-ink-2 hover:text-ink-1"
-      >
-        <ChevronRight
-          size="0.75rem"
-          className={`transition-transform ${open ? "rotate-90" : ""}`}
-        />
-        <span className="font-medium">Parameters</span>
-        <span className="tnum truncate text-ink-3">
-          temp {value.temperature} · seed {value.seed} · max {value.max_tokens} tokens · ctx{" "}
-          {value.context_length} · rp {value.repeat_penalty}
-          {value.reasoning_effort !== "default" && ` · reasoning ${value.reasoning_effort}`}
-        </span>
-        {modified.length > 0 && (
-          <span className="ml-auto shrink-0 rounded bg-[var(--color-accent-soft)]/40 px-1.5 py-0.5 text-[0.625rem] text-[var(--color-accent)]">
-            {modified.length} changed
-          </span>
-        )}
-      </button>
-
-      {open && (
-        <div className="space-y-3 border-t border-surface-2 px-3 py-3">
-          <div className="grid gap-3 sm:grid-cols-4">
-            <NumberField
-              label="Max tokens"
-              hint="Generation budget per sample"
-              value={value.max_tokens}
-              min={1}
-              max={32768}
-              onChange={(raw) => set("max_tokens", raw)}
-            />
-            <NumberField
-              label="Context"
-              hint="Must hold the image, the prompt and the answer"
-              value={value.context_length}
-              min={512}
-              max={1048576}
-              onChange={(raw) => set("context_length", raw)}
-            />
-            <NumberField
-              label="Temperature"
-              hint="0 is deterministic"
-              value={value.temperature}
-              min={0}
-              max={2}
-              step={0.1}
-              onChange={(raw) => set("temperature", raw)}
-            />
-            <NumberField
-              label="Seed"
-              hint="Fixed, so a re-run is a real re-run"
-              value={value.seed}
-              min={0}
-              max={2147483647}
-              onChange={(raw) => set("seed", raw)}
-            />
-          </div>
-
-          {budgetOverflows && (
-            <p className="rounded-md border border-[var(--color-regress)]/40 bg-[var(--color-regress-soft)]/20 px-2.5 py-2 text-[0.6875rem] leading-relaxed text-[var(--color-regress)]">
-              A {value.max_tokens}-token budget does not fit in a {value.context_length}-token
-              context. Generation stops when the whole conversation fills the window, prompt and
-              image included, so the real budget would be smaller than the one shown — raise the
-              context to at least {value.max_tokens + PROMPT_HEADROOM_TOKENS}, or lower the budget.
-            </p>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-4">
-            <NumberField
-              label="Repeat penalty"
-              hint="1.0 disables it — see below"
-              value={value.repeat_penalty}
-              min={1}
-              max={2}
-              step={0.05}
-              onChange={(raw) => set("repeat_penalty", raw)}
-            />
-            <NumberField
-              label="Top-k"
-              hint="0 disables it"
-              value={value.top_k}
-              min={0}
-              max={500}
-              onChange={(raw) => set("top_k", raw)}
-            />
-            <NumberField
-              label="Top-p"
-              hint="1.0 disables it"
-              value={value.top_p}
-              min={0}
-              max={1}
-              step={0.01}
-              onChange={(raw) => set("top_p", raw)}
-            />
-            <NumberField
-              label="Min-p"
-              hint="0 disables it"
-              value={value.min_p}
-              min={0}
-              max={1}
-              step={0.01}
-              onChange={(raw) => set("min_p", raw)}
-            />
-          </div>
-
-          <label className="block">
-            <span className="text-[0.6875rem] font-medium text-ink-1">Reasoning effort</span>
-            <select
-              value={value.reasoning_effort}
-              onChange={(event) =>
-                onChange({ ...value, reasoning_effort: event.target.value as ReasoningEffort })
-              }
-              className="mt-1 w-full rounded-md border border-surface-2 bg-surface-0 px-2.5 py-1.5 text-sm text-ink-0 focus:border-[var(--color-accent)] focus:outline-none sm:w-56"
-            >
-              {REASONING_EFFORTS.map((effort) => (
-                <option key={effort} value={effort}>
-                  {effort === "default" ? "default — leave it to the model" : effort}
-                </option>
-              ))}
-            </select>
-            <span className="mt-0.5 block text-[0.625rem] leading-tight text-ink-3">
-              Most models honour only off/on, so anything above <code>none</code> means &ldquo;think
-              first&rdquo;. Sent only when it is not <code>default</code>.
-            </span>
-          </label>
-
-          <p className="text-[0.6875rem] leading-relaxed text-ink-3">
-            <span className="text-ink-2">Every one of these is sent on every request</span>, even
-            the ones set to do nothing — a decode parameter left out is not neutral, it is whatever
-            your LM Studio happens to default to, and it would enter the result without being
-            recorded. The repeat penalty defaults to 1.1 rather than 1.0 for a measured reason: with
-            no penalty, greedy decoding let Gemma 4 26B A4B repeat itself for its entire 4000-token
-            budget and answer nothing at all, where the same request with 1.1 answered in 239.
-          </p>
-
-          <p className="text-[0.6875rem] leading-relaxed text-ink-3">
-            Both sides of a comparison run under these exact settings, and they are part of the
-            run&apos;s fingerprint — so a run at a different budget is a different experiment rather
-            than a contradictory result. Whatever a model spends within the budget is measured and
-            reported; if it runs out before answering, that sample is marked{" "}
-            <span className="text-[var(--color-neutral)]">cut off</span> rather than counted as a
-            wrong answer.
-          </p>
-
-          {modified.length > 0 && (
-            <button
-              onClick={() => onChange(DEFAULT_RUN_PARAMETERS)}
-              className="text-[0.6875rem] text-[var(--color-accent)] hover:underline"
-            >
-              Reset to defaults
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function NumberField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  onChange: (raw: string) => void;
-}) {
-  return (
-    <label className="block">
-      <span className="text-[0.6875rem] font-medium text-ink-1">{label}</span>
-      <input
-        type="number"
-        value={value}
-        min={min}
-        max={max}
-        step={step ?? 1}
-        onChange={(event) => onChange(event.target.value)}
-        className="tnum mt-1 w-full rounded-md border border-surface-2 bg-surface-0 px-2.5 py-1.5 text-sm text-ink-0 focus:border-[var(--color-accent)] focus:outline-none"
-      />
-      <span className="mt-0.5 block text-[0.625rem] leading-tight text-ink-3">{hint}</span>
-    </label>
-  );
-}
+const ROW_GRID =
+  "grid grid-cols-[1.25rem_5rem_minmax(0,1fr)_6.5rem_8.5rem_7.25rem_2rem] items-center";
 
 /**
  * One row in the recent-runs list, with its own delete control.
@@ -517,76 +280,110 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
           inside a button is invalid HTML — the browser un-nests it. The content
           layer is pointer-transparent so clicks fall through to this, and only
           the delete control opts back in. */}
-      <button
-        onClick={onOpen}
-        aria-label={`Open run: ${run.model_display_name} over ${run.dataset_slug}`}
-        className="absolute inset-0 cursor-pointer"
-      />
+      {!confirming && (
+        <button
+          onClick={onOpen}
+          aria-label={`Open run: ${run.model_display_name} over ${run.dataset_slug}`}
+          className="absolute inset-0 cursor-pointer"
+        />
+      )}
 
-      <div className="pointer-events-none relative flex items-center gap-3 px-4 py-3">
-        <StatusIcon status={run.status} />
-        <span className="min-w-0 flex-1 truncate text-left text-sm text-ink-1">
-          {run.model_display_name}
-          <span className="text-ink-3"> over </span>
-          {run.dataset_slug}
-          {run.run_seq > 1 && (
-            <span
-              className="text-ink-3"
-              title={`Run ${run.run_seq} with this exact fingerprint — same model, dataset and settings as an earlier run. Re-runs never overwrite, so comparing them measures how much the model varies between identical runs.`}
-            >
-              {" "}
-              · re-run #{run.run_seq}
-            </span>
-          )}
-        </span>
-
-        {run.status === "completed" && (
-          <span
-            className="tnum shrink-0 text-sm text-ink-2"
-            title={`Mean score ${run.mean_score.toFixed(3)} across ${run.sample_count} samples, and ${formatDuration(run.total_wall_clock_ms)} of inference time. Model loading and the discarded warm-up are not counted in the time.`}
+      {confirming ? (
+        <div className="relative flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+          {/* The consequence is named at the moment of confirming, because it
+              is invisible from this page: the affected comparisons keep their
+              verdict and lose this side's answers. */}
+          <span className="mr-auto text-xs text-ink-2">
+            {run.comparison_count > 0
+              ? `Delete ${run.short_id} permanently? ${run.comparison_count} comparison${
+                  run.comparison_count === 1 ? "" : "s"
+                } will lose this side's answers.`
+              : `Delete ${run.short_id} permanently?`}
+          </span>
+          <button
+            onClick={() => remove.mutate()}
+            disabled={remove.isPending}
+            className="rounded-md bg-[var(--color-regress)] px-2.5 py-1 text-xs font-medium text-surface-0 hover:opacity-90 disabled:opacity-50"
           >
-            {run.mean_score.toFixed(3)} · {formatDuration(run.total_wall_clock_ms)}
+            Delete
+          </button>
+          <button
+            onClick={() => setConfirming(false)}
+            className="rounded-md bg-surface-2 px-2.5 py-1 text-xs text-ink-1 hover:bg-surface-3"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className={`pointer-events-none relative items-center gap-3 px-4 py-3 ${ROW_GRID}`}>
+          {/* Every optional cell keeps its track even when empty. Grid places
+              items in order, so a conditional that renders nothing does not
+              leave a gap — it pulls every later column one track to the left,
+              and the row stops lining up with its neighbours. */}
+          <StatusIcon status={run.status} />
+          {/* The handle that matches this row to an option in the comparison's
+              reuse picker. Four runs of one model over one dataset in an
+              afternoon are otherwise indistinguishable in a dropdown. */}
+          <span className="truncate font-mono text-[0.6875rem] text-ink-3" title={run.id}>
+            {run.short_id}
           </span>
-        )}
-        {running && <RunRowProgress run={run} />}
-
-        <span className="shrink-0 text-xs text-ink-3">
-          {new Date(run.created_at).toLocaleString(undefined, {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </span>
-
-        {confirming ? (
-          <span className="pointer-events-auto flex shrink-0 items-center gap-2">
-            <span className="text-xs text-ink-2">Delete permanently?</span>
-            <button
-              onClick={() => remove.mutate()}
-              disabled={remove.isPending}
-              className="rounded-md bg-[var(--color-regress)] px-2.5 py-1 text-xs font-medium text-surface-0 hover:opacity-90 disabled:opacity-50"
-            >
-              Delete
-            </button>
-            <button
-              onClick={() => setConfirming(false)}
-              className="rounded-md bg-surface-2 px-2.5 py-1 text-xs text-ink-1 hover:bg-surface-3"
-            >
-              Cancel
-            </button>
+          <span className="min-w-0 truncate text-left text-sm text-ink-1">
+            {run.model_display_name}
+            <span className="text-ink-3"> over </span>
+            {run.dataset_slug}
+            {run.run_seq > 1 && (
+              <span
+                className="text-ink-3"
+                title={`Run ${run.run_seq} with this exact fingerprint — same model, dataset and settings as an earlier run. Re-runs never overwrite, so comparing them measures how much the model varies between identical runs.`}
+              >
+                {" "}
+                · re-run #{run.run_seq}
+              </span>
+            )}
           </span>
-        ) : (
+
+          <span className="justify-self-start">
+            {run.comparison_count > 0 && (
+              <span
+                className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] whitespace-nowrap text-ink-3"
+                title={`Used as a side of ${run.comparison_count} comparison${run.comparison_count === 1 ? "" : "s"}. Deleting this run leaves each of them with its verdict and regression matrix — still true of what was measured — but without this side's raw answers.`}
+              >
+                {run.comparison_count} comparison{run.comparison_count === 1 ? "" : "s"}
+              </span>
+            )}
+          </span>
+
+          <span className="tnum justify-self-end text-sm whitespace-nowrap text-ink-2">
+            {run.status === "completed" ? (
+              <span
+                title={`Mean score ${run.mean_score.toFixed(3)} across ${run.sample_count} samples, and ${formatDuration(run.total_wall_clock_ms)} of inference time. Model loading and the discarded warm-up are not counted in the time.`}
+              >
+                {run.mean_score.toFixed(3)} · {formatDuration(run.total_wall_clock_ms)}
+              </span>
+            ) : running ? (
+              <RunRowProgress run={run} />
+            ) : null}
+          </span>
+
+          <span className="justify-self-end text-xs whitespace-nowrap text-ink-3">
+            {new Date(run.created_at).toLocaleString(undefined, {
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </span>
+
           <button
             onClick={() => setConfirming(true)}
             disabled={running}
             title={running ? "Cancel the run before deleting it" : "Delete this run permanently"}
-            className="pointer-events-auto shrink-0 rounded-md p-1.5 text-ink-3 hover:bg-surface-3 hover:text-[var(--color-regress)] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ink-3"
+            className="pointer-events-auto justify-self-end rounded-md p-1.5 text-ink-3 hover:bg-surface-3 hover:text-[var(--color-regress)] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ink-3"
           >
             <Trash2 size="0.875rem" />
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {remove.error && (
         <p className="relative px-4 pb-2 text-xs text-[var(--color-regress)]">
@@ -624,7 +421,12 @@ function ClearAllRuns() {
 
   return (
     <span className="flex items-center gap-2">
-      <span className="text-xs text-ink-2">Delete every finished run?</span>
+      <span
+        className="text-xs text-ink-2"
+        title="A run some comparison uses as a side is kept, along with anything still executing. Those can still be deleted one at a time, where the cost is shown first — this control is for tidying, not for stripping a stored verdict of its evidence."
+      >
+        Delete every finished run no comparison uses?
+      </span>
       <button
         onClick={() => clear.mutate()}
         disabled={clear.isPending}
@@ -649,7 +451,15 @@ function ClearAllRuns() {
  * running executor would leave it writing Predictions against a Run that no
  * longer exists, so the backend refuses it and the UI does not offer it.
  */
-function DeleteRunButton({ runId, onDeleted }: { runId: string; onDeleted: () => void }) {
+function DeleteRunButton({
+  runId,
+  comparisonCount,
+  onDeleted,
+}: {
+  runId: string;
+  comparisonCount: number;
+  onDeleted: () => void;
+}) {
   const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
 
@@ -657,6 +467,9 @@ function DeleteRunButton({ runId, onDeleted }: { runId: string; onDeleted: () =>
     mutationFn: () => deleteRun(runId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["runs"] });
+      // Those comparisons keep their verdict and lose this side's answers, so
+      // anything showing them is now stale.
+      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
       // Back to the list: the page we are standing on no longer has a subject.
       onDeleted();
     },
@@ -675,8 +488,12 @@ function DeleteRunButton({ runId, onDeleted }: { runId: string; onDeleted: () =>
   }
 
   return (
-    <span className="flex items-center gap-2">
-      <span className="text-xs text-ink-2">Delete this run and its samples?</span>
+    <span className="flex flex-wrap items-center gap-2">
+      <span className="max-w-md text-xs text-ink-2">
+        Delete this run and its samples?
+        {comparisonCount > 0 &&
+          ` Used by ${comparisonCount} comparison${comparisonCount === 1 ? "" : "s"}, which keep their verdict and lose this side's answers.`}
+      </span>
       <button
         onClick={() => remove.mutate()}
         disabled={remove.isPending}
@@ -793,6 +610,12 @@ function RunDetail({ runId, onDeleted }: { runId: string; onDeleted: () => void 
           <div className="flex items-center gap-2">
             <StatusIcon status={run.status} />
             <h1 className="truncate text-lg font-semibold text-ink-0">{run.model_display_name}</h1>
+            <span
+              className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[0.6875rem] text-ink-3"
+              title={`Run ${run.id}. The short form is what identifies this run in the comparison picker.`}
+            >
+              {run.short_id}
+            </span>
           </div>
           <p className="mt-0.5 text-sm text-ink-2">
             over{" "}
@@ -814,7 +637,11 @@ function RunDetail({ runId, onDeleted }: { runId: string; onDeleted: () => void 
             Cancel
           </button>
         ) : (
-          <DeleteRunButton runId={runId} onDeleted={onDeleted} />
+          <DeleteRunButton
+            runId={runId}
+            comparisonCount={run.comparison_count}
+            onDeleted={onDeleted}
+          />
         )}
       </header>
 

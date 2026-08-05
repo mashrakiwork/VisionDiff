@@ -11,10 +11,11 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.api.v1.runs import PROMPT_HEADROOM_TOKENS, CreateRunRequest
+from app.api.v1.runs import CreateRunRequest
 from app.core.glossary import ReasoningEffort
 from app.db.models import Run
 from app.lmstudio.inference import Sampler
+from app.runs.creation import PROMPT_HEADROOM_TOKENS
 from app.runs.executor import _sampler_for
 
 

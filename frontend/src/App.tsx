@@ -2,6 +2,7 @@ import { Database, GitCompare, History, Layers, PlayCircle } from "lucide-react"
 import { HardwareBar } from "@/components/HardwareBar";
 import { Logo } from "@/components/Logo";
 import { SetupBanner } from "@/components/SetupBanner";
+import { ComparePage } from "@/pages/ComparePage";
 import { DatasetsPage } from "@/pages/DatasetsPage";
 import { ModelsPage } from "@/pages/ModelsPage";
 import { RunsPage } from "@/pages/RunsPage";
@@ -11,7 +12,7 @@ const NAV: { id: Page; label: string; icon: typeof Layers; milestone?: string }[
   { id: "models", label: "Models", icon: Layers },
   { id: "datasets", label: "Datasets", icon: Database },
   { id: "runs", label: "Runs", icon: PlayCircle },
-  { id: "compare", label: "Compare", icon: GitCompare, milestone: "M4" },
+  { id: "compare", label: "Compare", icon: GitCompare },
   { id: "history", label: "History", icon: History, milestone: "M5" },
 ];
 
@@ -88,6 +89,12 @@ export default function App() {
           )}
           {route.page === "runs" && (
             <RunsPage
+              section={route.section}
+              onSectionChange={(section) => navigate({ section })}
+            />
+          )}
+          {route.page === "compare" && (
+            <ComparePage
               section={route.section}
               onSectionChange={(section) => navigate({ section })}
             />

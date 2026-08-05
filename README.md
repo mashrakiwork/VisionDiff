@@ -48,7 +48,7 @@ So temperature 0 buys *greedy* decoding, not determinism, and a fingerprint iden
 | **M1** | Model catalog, hardware probe, Fit Estimator, download, guarded delete | ✅ done |
 | **M2** | Datasets: registry, loader, generators, gallery, custom import | ✅ done |
 | **M3** | Run orchestrator, SSE console, scorers | ✅ done |
-| **M4** | Comparison, Verdict, Regression Matrix | planned |
+| **M4** | Comparison, Verdict, Regression Matrix | ✅ done |
 | **M5** | Report export, simulated cloud upload | planned |
 | **M6** | Polish, CI, documentation | planned |
 
@@ -68,9 +68,9 @@ Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors �
 - **Run conditions** — temperature, seed, token budget, context, the whole sampler and the reasoning effort, all set per run, all fingerprinted, all shown in the report's provenance. See *Architecture* below for why every one of them is sent explicitly and why the repetition penalty defaults on.
 - **Scorecard and sample explorer** — mean Score with its denominator, latency, time to first token, decode rate, and breakdowns by Task Type and by difficulty band. A run where the model was cut off before answering says so at the top, because that score is not a measurement.
 - **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes and its Predictions cascade with it. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
+- **Comparisons** — pick a Baseline and a Candidate and they run back to back over the same Dataset, on a card neither has to share. Either side can instead be a Run you already have, in which case it is not re-measured; with both reused, no GPU is touched and the Verdict is immediate. Runs are picked by a short id shown on every Run row and carried into the Report, because four re-runs of one Model over one Dataset in an afternoon are otherwise identical in a dropdown. The result is a **Verdict** with a confidence interval, a **Regression Matrix** whose cells are clickable filters, both scorecards side by side with the difference in its own column, and every Sample with both answers against the same Ground Truth. Choosing the same Model on both sides is allowed and explained rather than blocked: it is the only way to measure a Model's own run-to-run variance, and a Verdict resting on a delta smaller than that is not a finding.
 
-A Run is one Model over one Dataset. Putting two side by side — the Regression
-Matrix and the Verdict — is M4.
+The pieces that make a Verdict honest are described under *Statistics* below.
 
 ---
 
@@ -121,6 +121,80 @@ overlap metrics, neither has a bundled Dataset, and the caption metric is named
 `ngram_f1` rather than "CIDEr-lite" because true CIDEr weights n-grams by corpus
 inverse document frequency, which a per-Sample Scorer cannot see. Calling it CIDEr
 would imply a comparability with published numbers that it does not have.
+
+---
+
+## Statistics
+
+A Comparison produces two mean Scores and a gap between them. **The gap on its
+own is not a finding**, and everything here exists to stop it being reported as
+one.
+
+**The Verdict comes from an interval, never from the point estimate.**
+`IMPROVEMENT` means the whole 95% confidence interval sits above zero;
+`REGRESSION`, entirely below; anything straddling zero is `NO CHANGE`, and a
+Candidate two points ahead with an interval of `[-0.03, +0.05]` is a `NO CHANGE`.
+That case is common rather than exotic — on 120 Samples a two-point gap is inside
+the noise, and a benchmark that crowns a winner there will name a different one
+next week from the same two Models.
+
+**The bootstrap is paired, because both Runs answer the same Samples.** The
+quantity resampled is the per-Sample difference `candidate − baseline`, so a
+Sample both Models get right contributes zero and therefore no uncertainty, where
+treating the two means as independent would carry that Sample's difficulty twice.
+Continuous Scores feed it rather than pass/fail, so a partial-credit move that
+changes no Transition still reaches the interval.
+
+**The resample is seeded from a fixed constant**, so re-deriving a Report from the
+same stored Predictions gives identical bounds on any machine. An interval that
+moved in the third decimal on each recomputation would undermine exactly the
+precision it is quoted at. What it does *not* cover is a Model's run-to-run
+variance on a fixed Sample; that is real, and it is measured by running a Model
+against itself, which the Compare screen permits and explains.
+
+**The Regression Matrix carries its own test.** The confidence interval asks how
+far the mean *Score* could have moved; whether the split between what the
+Candidate `fixed` and what it `broke` leans one way more than a coin would is a
+different question, answered by a two-sided **exact McNemar** over the discordant
+pairs. Exact rather than the usual chi-square approximation, because a
+120-Sample Dataset routinely produces three or four disagreements and the
+approximation is simply wrong there. Samples both Models handled the same way are
+excluded, however many there are — they carry no information about which is
+better.
+
+**Every side that has to run is executed under one lock, back to back.** The GPU
+is held across both rather than released between them, so nothing can change the
+machine in between. If the Baseline does not finish, no Candidate is loaded and
+no Verdict is computed — a Verdict over a partial Run would be a confident claim
+about a Dataset that was never finished.
+
+**A side can instead be a Run that already finished.** A Run *is* the
+measurement; it cost minutes of GPU time, and re-taking it to answer a question
+already on disk is waste. Either side, or both, can be selected from earlier
+work, and when both are, no GPU is taken at all and the Verdict lands in
+milliseconds. What that gives up is *adjacency* — two Runs recorded weeks apart
+saw whatever the machine was doing then, and outputs are not deterministic at
+temperature 0 even under an identical Fingerprint. So the Report states which
+sides were reused instead of the tool pretending the question does not arise.
+Pairing is refused where it would be meaningless: an unfinished Run, two Runs
+over different Datasets, or one Run against itself.
+
+**Conditions are shared by default and may be set per side.** Holding everything
+but the Model constant is the cleanest comparison, and it is what happens unless
+you say otherwise. But forcing the conditions equal is not automatically the
+fairer test: a reasoning Model held to a terse Model's token budget is cut off
+before it answers and scores zero, which measures the budget rather than the
+Model. Both directions are a kind of unfairness, so VisionDiff records what each
+side actually got and names the differing parameters on the Verdict rather than
+choosing for you.
+
+**Nothing deletes a measurement implicitly.** Deleting a Comparison removes the
+Verdict and its Transitions and *keeps* both Runs — a conclusion is cheap to
+recompute, and the Runs may already be serving other Comparisons. Deleting a Run
+is allowed and tells you first how many Comparisons it affects: those keep their
+Verdict and Regression Matrix, which stay true of the measurements that were
+taken, and lose that side's raw answers. "Clear all runs" skips any Run a
+Comparison is using, since that control is pressed casually.
 
 ---
 
@@ -231,11 +305,15 @@ backend/app/
   datasets/builtin/ deterministic generators for the four bundled Datasets
   scoring/         one deterministic Scorer per Task Type, plus answer extraction
   runs/            sequential orchestrator, executor, fingerprint, SSE event bus
+  comparison/      differ, paired bootstrap + McNemar, Verdict, two-Run executor
   api/v1/          FastAPI routes
 ```
 
 A Run walks `PREFLIGHT → LOADING → WARMING_UP → INFERRING → UNLOADING → SCORING`,
-holding a process-wide lock throughout. A Run is driven by an in-process task, so
+holding a process-wide lock throughout. A Comparison walks
+`RUNNING_BASELINE → RUNNING_CANDIDATE → DIFFING` and takes that same lock **once,
+for both Runs** — the lock is keyed by an owner id rather than by a Run id
+precisely so a Comparison can be the owner. A Run is driven by an in-process task, so
 one interrupted by a crash or a restart has no owner left to finish it; startup
 closes any Run still in a non-terminal state, keeping the Samples it did measure
 rather than deleting them. Preflight re-reads the Dataset from disk

@@ -6,6 +6,16 @@ import { getPredictions, sampleImageUrl, type RunPrediction } from "@/lib/api";
 const PAGE_SIZE = 20;
 
 /**
+ * The column tracks every collapsed row shares.
+ *
+ * Each row is its own grid, so every track except the answer must be a fixed
+ * length — an `auto` track sizes to that row's own content, which is the flex
+ * behaviour this replaced. Same tracks and same reasoning as the comparison's
+ * transition list, one column narrower because there is only one answer.
+ */
+const ROW_GRID = "grid grid-cols-[1.25rem_7rem_4rem_minmax(0,1fr)_4rem_2.75rem]";
+
+/**
  * What a difficulty band means. The bands are a property of how the sample was
  * generated, not a judgement made after the fact, so they can be stated exactly.
  */
@@ -85,6 +95,23 @@ export function PredictionTable({ runId, datasetSlug }: { runId: string; dataset
         </p>
       )}
 
+      {data && data.predictions.length > 0 && (
+        <div
+          // A transparent border matching the rows': each row is wrapped in a
+          // 1px-bordered card, and without it the header sits one pixel to the
+          // left of the column it labels.
+          className={`${ROW_GRID} items-baseline gap-3 border border-transparent px-3 text-[0.625rem] text-ink-3`}
+          aria-hidden
+        >
+          <span />
+          <span>Sample</span>
+          <span>Band</span>
+          <span>Model output</span>
+          <span />
+          <span className="justify-self-end">Score</span>
+        </div>
+      )}
+
       <div className="space-y-1.5">
         {data?.predictions.map((prediction) => (
           <PredictionRow
@@ -145,16 +172,19 @@ function PredictionRow({
     <div className="overflow-hidden rounded-lg border border-surface-2 bg-surface-1">
       <button
         onClick={onToggle}
-        className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-surface-2"
+        className={`w-full items-center gap-3 px-3 py-2 text-left hover:bg-surface-2 ${ROW_GRID}`}
       >
+        {/* Fixed tracks so the answers line up down the list. The difficulty
+            chip is absent on some samples and three different widths on the
+            rest, which under flex pushed every following column somewhere new. */}
         <span
-          className={
+          className={`justify-self-center ${
             errored
               ? "text-[var(--color-neutral)]"
               : passed
                 ? "text-[var(--color-improve)]"
                 : "text-[var(--color-regress)]"
-          }
+          }`}
         >
           {errored ? (
             <CircleSlash size="0.875rem" />
@@ -165,21 +195,23 @@ function PredictionRow({
           )}
         </span>
         <span
-          className="shrink-0 font-mono text-xs text-ink-2"
+          className="truncate font-mono text-xs text-ink-2"
           title={`Sample ${prediction.sample_id}, position ${prediction.ordinal} in the dataset. Samples run in this order.`}
         >
           {prediction.sample_id}
         </span>
-        {prediction.difficulty && (
-          <span
-            className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] text-ink-3"
-            title={DIFFICULTY_HELP[prediction.difficulty] ?? prediction.difficulty}
-          >
-            {prediction.difficulty}
-          </span>
-        )}
+        <span className="justify-self-start">
+          {prediction.difficulty && (
+            <span
+              className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] text-ink-3"
+              title={DIFFICULTY_HELP[prediction.difficulty] ?? prediction.difficulty}
+            >
+              {prediction.difficulty}
+            </span>
+          )}
+        </span>
         <span
-          className="min-w-0 flex-1 truncate text-xs text-ink-1"
+          className="min-w-0 truncate text-xs text-ink-1"
           title={
             errored
               ? `The request failed: ${prediction.error_message}`
@@ -189,16 +221,20 @@ function PredictionRow({
         >
           {errored ? prediction.error_message : prediction.raw_output.replace(/\s+/g, " ") || "—"}
         </span>
-        {truncated && (
-          <span
-            className="shrink-0 rounded bg-[var(--color-neutral-soft)]/30 px-1.5 py-0.5 text-[0.625rem] text-[var(--color-neutral)]"
-            title={`Hit max_tokens after ${reasoningTokens} reasoning tokens, before producing an answer. Scored zero, but the model never got to answer.`}
-          >
-            truncated
-          </span>
-        )}
+        {/* An empty track when nothing was cut off, rather than a collapsing
+            one: the score has to stay in the same column either way. */}
+        <span className="justify-self-start">
+          {truncated && (
+            <span
+              className="rounded bg-[var(--color-neutral-soft)]/30 px-1.5 py-0.5 text-[0.625rem] text-[var(--color-neutral)]"
+              title={`Hit max_tokens after ${reasoningTokens} reasoning tokens, before producing an answer. Scored zero, but the model never got to answer.`}
+            >
+              cut off
+            </span>
+          )}
+        </span>
         <span
-          className="tnum shrink-0 text-xs text-ink-2"
+          className="tnum justify-self-end text-xs text-ink-2"
           title={`Score ${prediction.score.toFixed(3)} from the ${prediction.scorer_name} scorer, on a 0–1 scale. Expand the row to see what it parsed out of the model's text.`}
         >
           {prediction.score.toFixed(2)}

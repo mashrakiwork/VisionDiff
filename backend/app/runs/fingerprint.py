@@ -104,6 +104,22 @@ def compute_fingerprint(parameters: RunParameters) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def compute_comparison_fingerprint(baseline: str, candidate: str) -> str:
+    """Identity of a Comparison: both sides' Fingerprints, in role order.
+
+    Order matters and is not sorted away. ``A`` versus ``B`` and ``B`` versus
+    ``A`` are the same two Runs but opposite questions — one reports a
+    ``REGRESSION`` where the other reports an ``IMPROVEMENT`` — so they must not
+    collide in the cache.
+
+    Everything that made each side an experiment is already inside its own
+    Fingerprint, including the Dataset's content hash and the decode parameters,
+    so nothing further needs to be mixed in here.
+    """
+    payload = f"{baseline}|{candidate}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def describe(parameters: RunParameters) -> str:
     """One line for a log or a provenance block."""
     model = (

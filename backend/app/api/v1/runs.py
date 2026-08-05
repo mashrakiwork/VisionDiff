@@ -17,7 +17,7 @@ import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -25,20 +25,17 @@ from sse_starlette.sse import EventSourceResponse
 from app.core.errors import (
     ConfirmationRequiredError,
     DatasetNotFoundError,
-    ModelNotFoundError,
-    ModelNotVisionCapableError,
     RunnerBusyError,
     RunNotFoundError,
 )
-from app.core.glossary import ReasoningEffort, RunStatus
+from app.core.glossary import RunStatus
 from app.core.logging import get_logger
 from app.db.base import as_utc_iso
-from app.db.models import Dataset, Prediction, Run, Sample
+from app.db.models import Comparison, Dataset, Prediction, Run, Sample
 from app.db.session import get_db
-from app.lmstudio.client import LMStudioClient
 from app.runs import events, orchestrator
+from app.runs.creation import RunConditions, build_run, resolve_vision_model
 from app.runs.executor import execute_run
-from app.runs.fingerprint import RunParameters, compute_fingerprint
 
 log = get_logger(__name__)
 
@@ -50,96 +47,55 @@ _NS = ConfigDict(protected_namespaces=())
 #: Without it a Run can be garbage collected mid-flight, which fails silently.
 _tasks: set[asyncio.Task[None]] = set()
 
-#: Generation budget per Sample.
+#: Characters of the uuid used as a Run's human-facing handle.
 #:
-#: Sized for reasoning Models, not for the answer. A terse Model spends two tokens
-#: replying "4"; Gemma 4 26B A4B spends three to five hundred thinking first and
-#: then answers. At the old budget of 512 it was cut off mid-thought on 75 of 120
-#: Samples, every one of which scored zero — so the Comparison was measuring
-#: whether a Model's reasoning fitted in the budget rather than whether it could
-#: see. The budget has to clear the *slowest thinker*, not the average answer.
-#:
-#: It costs nothing when unused: generation stops at the stop token, so a Model
-#: that answers in two tokens takes exactly as long as it did before.
-DEFAULT_MAX_TOKENS = 4096
-
-#: Tokens reserved for the prompt when checking ``max_tokens`` against
-#: ``context_length``.
-#:
-#: The budget and the context are separate numbers, and the second bounds the
-#: first: generation stops when the *whole* conversation fills the window, so a
-#: Run at ``max_tokens = context_length`` really has ``context_length - prompt``.
-#: Asking for 16384 of a 16384 window silently became 16227, which shows up as a
-#: Sample cut off at a number the user never chose.
-#:
-#: 1024 rather than a measured figure because the prompt cost is not knowable
-#: here — it depends on the Model's vision encoder, which tokenises the same image
-#: to 157 on Gemma 4 26B and 284 on Qwen3-VL-2B. This is a sanity bound against
-#: an impossible request, not an accounting of one.
-PROMPT_HEADROOM_TOKENS = 1024
+#: A Run needs a label a person can match across two screens, and the fields that
+#: look like one do not work: ``run_seq`` counts Runs sharing a *Fingerprint*, so
+#: two Runs at different settings are both "#1", and the model, dataset and date
+#: are all identical across an afternoon of re-runs. Eight hex characters is the
+#: git-short-hash convention, ambiguous only past hundreds of thousands of Runs,
+#: where this tool stores dozens.
+SHORT_ID_CHARS = 8
 
 
-class CreateRunRequest(BaseModel):
-    model_config = _NS
+class CreateRunRequest(RunConditions):
+    """One Model over one Dataset, under the shared Run conditions.
+
+    The decode parameters live on :class:`app.runs.creation.RunConditions`
+    because a Comparison needs the identical set and both sides must use the same
+    definitions — see that module.
+    """
 
     model_key: str = Field(min_length=1)
     dataset_slug: str = Field(min_length=1)
-
-    #: Decode parameters. The defaults are the reproducible ones — temperature 0
-    #: and a fixed seed — and every value here feeds the Fingerprint.
-    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    seed: int = Field(default=1234)
-    max_tokens: int = Field(default=DEFAULT_MAX_TOKENS, ge=1, le=32_768)
-    context_length: int = Field(default=16_384, ge=512, le=1_048_576)
-
-    #: The rest of the sampler. Defaulted *inert* — no top-k, no nucleus, no
-    #: minimum probability — so the only knobs with an effect are the two a reader
-    #: can reason about. Inert is not the same as absent: these are sent on every
-    #: request, because omitting them hands the decision to whatever the local
-    #: LM Studio defaults to and leaves no record of what ran.
-    top_k: int = Field(default=0, ge=0, le=500)
-    top_p: float = Field(default=1.0, ge=0.0, le=1.0)
-    min_p: float = Field(default=0.0, ge=0.0, le=1.0)
-
-    #: 1.1, not 1.0, and this one is a measured default rather than a neutral one.
-    #: Greedy decoding with no penalty lets a reasoning Model loop until its budget
-    #: is gone: Gemma 4 26B A4B answered ``count-0002`` with 6 after 2249 tokens
-    #: without it and 7 — the correct count — after 1802 with it, and on
-    #: ``count-0017`` it produced no answer whatsoever inside 16k tokens. A run
-    #: that returns nothing is not a measurement, and a penalty is a deterministic
-    #: function of the tokens already emitted, so this buys termination without
-    #: costing reproducibility. Set it to 1.0 to disable.
-    repeat_penalty: float = Field(default=1.1, ge=1.0, le=2.0)
-
-    #: Whether the Model thinks first. ``default`` sends nothing and lets the Model
-    #: decide; see :class:`app.core.glossary.ReasoningEffort`.
-    reasoning_effort: ReasoningEffort = ReasoningEffort.DEFAULT
-
-    @model_validator(mode="after")
-    def _budget_fits_in_context(self) -> CreateRunRequest:
-        """Reject a budget the context cannot actually grant.
-
-        Caught here rather than clamped, because clamping would run the Run under
-        conditions the user did not choose and record those conditions in the
-        Fingerprint as though they had.
-        """
-        if self.max_tokens + PROMPT_HEADROOM_TOKENS > self.context_length:
-            raise ValueError(
-                f"max_tokens {self.max_tokens} leaves no room for the prompt in a "
-                f"{self.context_length}-token context. Lower the budget, or raise "
-                f"the context to at least {self.max_tokens + PROMPT_HEADROOM_TOKENS}."
-            )
-        return self
 
 
 class RunOut(BaseModel):
     model_config = _NS
 
     id: str
+    #: The first :data:`SHORT_ID_CHARS` of ``id``. Shown wherever a Run has to be
+    #: recognised by eye — the Runs list, the reuse picker, a Report's
+    #: provenance — because nothing else distinguishes two Runs of the same Model
+    #: over the same Dataset on the same afternoon.
+    short_id: str
     status: str
     fingerprint: str
     run_seq: int
     error_message: str
+
+    #: The Comparison this Run was *created* for, if any. Provenance only — a Run
+    #: outlives it and can be reused by any number of later Comparisons.
+    comparison_id: str | None
+    role: str | None
+
+    #: How many Comparisons currently use this Run as a side.
+    #:
+    #: Shown before deleting one: those Comparisons keep their Verdict and their
+    #: Transitions, which stay true of the measurements that were taken, but lose
+    #: this side's raw answers. That is a consequence worth naming rather than
+    #: discovering afterwards.
+    comparison_count: int = 0
 
     model_key: str
     model_display_name: str
@@ -177,13 +133,17 @@ class RunOut(BaseModel):
     completed_at: str | None
 
     @classmethod
-    def from_row(cls, run: Run, dataset: Dataset | None) -> RunOut:
+    def from_row(cls, run: Run, dataset: Dataset | None, comparison_count: int = 0) -> RunOut:
         return cls(
+            comparison_count=comparison_count,
             id=run.id,
+            short_id=run.id[:SHORT_ID_CHARS],
             status=str(run.status),
             fingerprint=run.fingerprint,
             run_seq=run.run_seq,
             error_message=run.error_message,
+            comparison_id=run.comparison_id,
+            role=str(run.role) if run.role else None,
             model_key=run.model_key,
             model_display_name=run.model_display_name or run.model_key,
             model_quantization=run.model_quantization,
@@ -267,70 +227,8 @@ async def create_run(
     if dataset is None:
         raise DatasetNotFoundError(f"Dataset '{request.dataset_slug}' does not exist.")
 
-    async with LMStudioClient() as client:
-        record = await client.get_model(request.model_key)
-    if record is None:
-        raise ModelNotFoundError(
-            f"Model '{request.model_key}' is not downloaded.",
-            remedy="Download it from the Models page first.",
-        )
-    if not record.is_vision:
-        # Enforced in the backend so no UI path can route a text-only Model into
-        # a Run — the same guarantee the catalog filter makes.
-        raise ModelNotVisionCapableError(
-            f"'{record.display_name or record.key}' cannot accept images.",
-            remedy="Pick a vision-capable model.",
-        )
-
-    parameters = RunParameters(
-        model_key=record.key,
-        model_variant=record.variant,
-        dataset_slug=dataset.slug,
-        dataset_version=dataset.version,
-        dataset_content_hash=dataset.content_hash,
-        temperature=request.temperature,
-        seed=request.seed,
-        max_tokens=request.max_tokens,
-        context_length=request.context_length,
-        top_k=request.top_k,
-        top_p=request.top_p,
-        min_p=request.min_p,
-        repeat_penalty=request.repeat_penalty,
-        reasoning_effort=str(request.reasoning_effort),
-    )
-    fingerprint = compute_fingerprint(parameters)
-
-    # Re-runs never overwrite: each gets the next run_seq, which is what makes
-    # run-to-run non-determinism measurable rather than invisible.
-    previous = (
-        await session.execute(
-            select(func.count()).select_from(Run).where(Run.fingerprint == fingerprint)
-        )
-    ).scalar_one()
-
-    run = Run(
-        fingerprint=fingerprint,
-        run_seq=int(previous) + 1,
-        dataset_id=dataset.id,
-        model_key=record.key,
-        model_variant=record.variant,
-        model_display_name=record.display_name,
-        model_publisher=record.publisher,
-        model_quantization=record.quantization,
-        model_params=record.params,
-        model_size_bytes=record.size_bytes,
-        temperature=request.temperature,
-        seed=request.seed,
-        max_tokens=request.max_tokens,
-        context_length=request.context_length,
-        top_k=request.top_k,
-        top_p=request.top_p,
-        min_p=request.min_p,
-        repeat_penalty=request.repeat_penalty,
-        reasoning_effort=request.reasoning_effort,
-        status=RunStatus.QUEUED,
-    )
-    session.add(run)
+    record = await resolve_vision_model(request.model_key)
+    run = await build_run(session, record=record, dataset=dataset, conditions=request)
     await session.commit()
 
     events.publish(run.id, "queued", message="Queued.", model=record.key, dataset=dataset.slug)
@@ -369,16 +267,39 @@ async def list_runs(
         else {}
     )
 
+    usage = await _comparison_usage(session)
+
     return RunListOut(
-        runs=[RunOut.from_row(run, datasets.get(run.dataset_id)) for run in runs],
+        runs=[
+            RunOut.from_row(run, datasets.get(run.dataset_id), usage.get(run.id, 0)) for run in runs
+        ],
         total=int(total),
     )
+
+
+async def _comparison_usage(session: AsyncSession) -> dict[str, int]:
+    """How many Comparisons use each Run as a side.
+
+    One query over two small columns rather than a correlated count per Run: the
+    Runs page polls while something is executing, and the executor is committing
+    a Prediction per Sample against the same file at the time.
+    """
+    rows = (
+        await session.execute(select(Comparison.baseline_run_id, Comparison.candidate_run_id))
+    ).all()
+    counts: dict[str, int] = {}
+    for baseline_id, candidate_id in rows:
+        for run_id in (baseline_id, candidate_id):
+            if run_id:
+                counts[run_id] = counts.get(run_id, 0) + 1
+    return counts
 
 
 @router.get("/runs/{run_id}", response_model=RunOut)
 async def get_run(run_id: str, session: AsyncSession = Depends(get_db)) -> RunOut:
     run = await _require_run(session, run_id)
-    return RunOut.from_row(run, await session.get(Dataset, run.dataset_id))
+    usage = await _comparison_usage(session)
+    return RunOut.from_row(run, await session.get(Dataset, run.dataset_id), usage.get(run_id, 0))
 
 
 class PredictionOut(BaseModel):
@@ -510,6 +431,13 @@ async def delete_run(
     A Run still executing cannot be deleted. Removing the row from under the
     executor would leave it writing Predictions against a Run that no longer
     exists, and the GPU still occupied by a Model nothing is tracking.
+
+    A Run used by a Comparison *can* be deleted, and the caller is told how many
+    Comparisons that affects before confirming. Those Comparisons keep their
+    Verdict, their Regression Matrix and their per-Sample Transitions — all of
+    which remain true of the measurements that were taken — and lose only this
+    side's raw answers, which the Report then says are gone rather than hiding
+    the Sample.
     """
     run = await _require_run(session, run_id)
 
@@ -530,15 +458,26 @@ async def delete_run(
             select(func.count()).select_from(Prediction).where(Prediction.run_id == run_id)
         )
     ).scalar_one()
+    affected = (await _comparison_usage(session)).get(run_id, 0)
 
     await session.delete(run)
     await session.commit()
 
     # The in-memory console history would otherwise outlive the Run it describes.
     events.reset(run_id)
-    log.info("run_deleted", run_id=run_id, predictions=int(predictions))
+    log.info(
+        "run_deleted",
+        run_id=run_id,
+        predictions=int(predictions),
+        comparisons_affected=affected,
+    )
 
-    return {"run_id": run_id, "deleted": True, "predictions_deleted": int(predictions)}
+    return {
+        "run_id": run_id,
+        "deleted": True,
+        "predictions_deleted": int(predictions),
+        "comparisons_affected": affected,
+    }
 
 
 @router.delete("/runs")
@@ -546,11 +485,16 @@ async def delete_all_runs(
     confirm: Annotated[bool, Query(description="Must be true.")] = False,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Delete every finished Run. A Run in progress is left alone.
+    """Delete every finished Run that no Comparison is using.
 
     Offered because a few dozen exploratory Runs is the normal state of this
     screen after an afternoon's work, and deleting them one at a time is not a
     reasonable ask.
+
+    Two kinds are held back. A Run still executing, obviously. And a Run some
+    Comparison uses as a side — deletable on its own, where the caller is shown
+    what it costs and decides, but not swept up by a control pressed casually to
+    tidy a list. The count comes back so the UI can say which is which.
     """
     if not confirm:
         raise ConfirmationRequiredError(
@@ -559,17 +503,26 @@ async def delete_all_runs(
         )
 
     runs = list((await session.execute(select(Run))).scalars().all())
-    removable = [run for run in runs if RunStatus(run.status).is_terminal]
+    in_use = await _comparison_usage(session)
+    removable = [run for run in runs if RunStatus(run.status).is_terminal and run.id not in in_use]
+    kept_running = sum(1 for run in runs if not RunStatus(run.status).is_terminal)
+    kept_compared = len(runs) - len(removable) - kept_running
 
     for run in removable:
         await session.delete(run)
         events.reset(run.id)
     await session.commit()
 
-    log.info("runs_cleared", deleted=len(removable), kept=len(runs) - len(removable))
+    log.info(
+        "runs_cleared",
+        deleted=len(removable),
+        kept_running=kept_running,
+        kept_compared=kept_compared,
+    )
     return {
         "deleted": len(removable),
-        "kept_running": len(runs) - len(removable),
+        "kept_running": kept_running,
+        "kept_compared": kept_compared,
     }
 
 

@@ -113,6 +113,19 @@ class ComparisonNotFoundError(VisionDiffError):
     code = "comparison_not_found"
 
 
+class RunNotComparableError(VisionDiffError):
+    """An existing Run was selected for a Comparison but cannot serve as a side.
+
+    Reusing earlier work is the point — a finished Run is a real measurement and
+    re-running it costs minutes of GPU for an answer already on disk — but only
+    where the pairing is meaningful: both sides must be finished and over the
+    same Dataset, and a Run cannot be compared against itself.
+    """
+
+    http_status = status.HTTP_422_UNPROCESSABLE_CONTENT
+    code = "run_not_comparable"
+
+
 class RunnerBusyError(VisionDiffError):
     """Another Comparison holds the sequential execution lock.
 

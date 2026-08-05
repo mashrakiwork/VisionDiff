@@ -121,9 +121,19 @@ class Run(UuidPkMixin, TimestampMixin, Base):
     fingerprint: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     run_seq: Mapped[int] = mapped_column(Integer, default=1)
 
+    #: The Comparison that *created* this Run, if any. Provenance, not ownership.
+    #:
+    #: A Run outlives the Comparison it was created for, and can be reused as
+    #: either side of any number of later Comparisons — so this cannot be the
+    #: link a Comparison reads to find its sides. That link is
+    #: ``Comparison.baseline_run_id`` / ``candidate_run_id``, which is why this is
+    #: SET NULL rather than CASCADE: deleting a Comparison must leave its
+    #: measurements standing.
     comparison_id: Mapped[str | None] = mapped_column(
-        ForeignKey("comparisons.id", ondelete="CASCADE"), default=None, index=True
+        ForeignKey("comparisons.id", ondelete="SET NULL"), default=None, index=True
     )
+    #: Which side this Run was created as. Also provenance: a Run created
+    #: standalone and later reused as a Candidate still has no role here.
     role: Mapped[Role | None] = mapped_column(String(16), default=None)
 
     dataset_id: Mapped[str] = mapped_column(
@@ -255,6 +265,15 @@ class Comparison(UuidPkMixin, TimestampMixin, Base):
     dataset_id: Mapped[str] = mapped_column(
         ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False, index=True
     )
+
+    #: The two Runs being compared. Either may be a Run this Comparison executed
+    #: or one selected from earlier work, and either may be shared with other
+    #: Comparisons — so these are references, never ownership.
+    #:
+    #: SET NULL rather than CASCADE in the other direction too: deleting a Run
+    #: leaves the Verdict and the Transitions it produced, which stay true of the
+    #: measurements that were taken. The Report then shows the Transition without
+    #: the raw answer behind it and says why.
     baseline_run_id: Mapped[str | None] = mapped_column(
         ForeignKey("runs.id", ondelete="SET NULL"), default=None
     )
@@ -288,10 +307,13 @@ class Comparison(UuidPkMixin, TimestampMixin, Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
     dataset: Mapped[Dataset] = relationship()
+
+    #: Runs this Comparison created. Deliberately *not* cascaded: a measurement
+    #: costs minutes of GPU time and is reusable by later Comparisons, so
+    #: deleting the Comparison detaches them rather than destroying them.
     runs: Mapped[list[Run]] = relationship(
         back_populates="comparison",
         foreign_keys=[Run.comparison_id],
-        cascade="all, delete-orphan",
     )
     sample_diffs: Mapped[list[SampleDiff]] = relationship(
         back_populates="comparison", cascade="all, delete-orphan"
