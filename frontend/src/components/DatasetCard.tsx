@@ -1,4 +1,4 @@
-import { FileJson, Layers, Package, Scale } from "lucide-react";
+import { FileJson, Layers, Lock, Package, Scale, SlidersHorizontal } from "lucide-react";
 import { sampleImageUrl, TASK_TYPE_LABELS, type Dataset, type TaskType } from "@/lib/api";
 
 /**
@@ -14,7 +14,16 @@ import { sampleImageUrl, TASK_TYPE_LABELS, type Dataset, type TaskType } from "@
  * belongs in the Comparison Report's provenance block, where a reader is
  * actually asking "was this the same data?".
  */
-export function DatasetCard({ dataset, onOpen }: { dataset: Dataset; onOpen: () => void }) {
+export function DatasetCard({
+  dataset,
+  onOpen,
+  onEdit,
+}: {
+  dataset: Dataset;
+  onOpen: () => void;
+  /** Opens the settings dialog. Absent for anything that cannot be changed. */
+  onEdit?: () => void;
+}) {
   return (
     <article className="group flex flex-col overflow-hidden rounded-xl border border-surface-2 bg-surface-1 transition-colors hover:border-[var(--color-accent-soft)]">
       <button onClick={onOpen} className="block text-left">
@@ -33,13 +42,43 @@ export function DatasetCard({ dataset, onOpen }: { dataset: Dataset; onOpen: () 
       </button>
 
       <div className="flex flex-1 flex-col gap-3 p-4">
-        <header>
-          <button onClick={onOpen} className="block w-full text-left">
-            <h3 className="truncate text-sm font-semibold text-ink-0">{dataset.name}</h3>
+        <header className="flex items-start justify-between gap-2">
+          {/* The largest type on the card, for the same reason as a model's:
+              everything under it — the slug, the chips, the counts — qualifies
+              the name, so the name should not be the same size as its labels. */}
+          <button onClick={onOpen} className="block min-w-0 flex-1 text-left">
+            <h3 className="truncate text-base font-semibold text-ink-0" title={dataset.name}>
+              {dataset.name}
+            </h3>
             <p className="truncate font-mono text-[0.6875rem] text-ink-3">
               {dataset.slug}@{dataset.version}
             </p>
           </button>
+
+          {/* Editing and deleting live behind one control, because they answer
+              one question — this import is wrong, now what? — and the answer is
+              either "fix the label" or "start again". Locked datasets show why
+              on hover instead of offering a button that would fail. */}
+          {onEdit ? (
+            <button
+              onClick={onEdit}
+              title="Edit or delete this imported dataset"
+              aria-label={`Edit ${dataset.name}`}
+              className="shrink-0 rounded-md p-1.5 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-2 hover:text-ink-0 focus:opacity-100"
+            >
+              <SlidersHorizontal size="0.875rem" />
+            </button>
+          ) : (
+            !dataset.is_builtin && (
+              <span
+                title={dataset.not_editable_reason}
+                className="inline-flex shrink-0 items-center gap-1 text-[0.625rem] text-ink-3"
+              >
+                <Lock size="0.6875rem" />
+                In use
+              </span>
+            )
+          )}
         </header>
 
         <p className="line-clamp-3 text-[0.6875rem] leading-relaxed text-ink-2">
@@ -56,11 +95,22 @@ export function DatasetCard({ dataset, onOpen }: { dataset: Dataset; onOpen: () 
               {TASK_TYPE_LABELS[task as TaskType] ?? task}
             </span>
           ))}
-          {!dataset.is_builtin && (
-            <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] text-ink-2">
-              Imported
-            </span>
-          )}
+          {/* Which of the two kinds this is, always — not only when imported.
+              A "Default" dataset is one VisionDiff generated from a fixed seed,
+              which is why it cannot be edited or deleted and why a run over it
+              is comparable with a run taken on another machine. Saying so on the
+              card is what makes the missing edit control read as a property of
+              the dataset rather than as a missing feature. */}
+          <span
+            className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] text-ink-2"
+            title={
+              dataset.is_builtin
+                ? dataset.not_editable_reason
+                : "Imported from a directory on this machine. Editable until something has been measured against it."
+            }
+          >
+            {dataset.is_builtin ? "Default" : "Imported"}
+          </span>
         </div>
 
         <dl className="mt-auto grid grid-cols-2 gap-2 border-t border-surface-2 pt-3 text-[0.6875rem]">

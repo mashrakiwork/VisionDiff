@@ -36,6 +36,7 @@ import {
   type Transition,
 } from "@/lib/api";
 import { CachedComparisonBanner } from "@/components/CachedComparisonBanner";
+import { ComparisonDurationCell, DatasetCell, ShortIdCell } from "@/components/ListCells";
 import { RegressionMatrix } from "@/components/RegressionMatrix";
 import { ReportExport } from "@/components/ReportExport";
 import { SeeAllInHistory } from "@/components/SeeAllInHistory";
@@ -645,8 +646,14 @@ const VERDICT_STYLES = {
  * enough for the longest phase label (`running candidate…`) as well as
  * `IMPROVEMENT +0.225`, because a row switches between them as it executes and
  * the columns should not move underneath a reader watching it.
+ *
+ * Status · id · models · dataset · duration · verdict · date · delete, matching
+ * the runs list track for track where the two hold the same thing. The short id
+ * and the dataset used to share the models cell, which put both at a different x
+ * on every row depending on how long the two model names were.
  */
-const ROW_GRID = "grid grid-cols-[1.25rem_minmax(0,1fr)_11rem_7.25rem_2rem] items-center";
+const ROW_GRID =
+  "grid grid-cols-[1.25rem_5rem_minmax(0,1fr)_11.5rem_8.5rem_11rem_7.25rem_2rem] items-center";
 
 /**
  * One row in the recent-comparisons list, with its own delete control.
@@ -713,19 +720,16 @@ function ComparisonRow({ comparison, onOpen }: { comparison: Comparison; onOpen:
       ) : (
         <div className={`pointer-events-none relative gap-3 px-4 py-3 ${ROW_GRID}`}>
           <ComparisonStatusIcon status={comparison.status} />
-          <span className="flex min-w-0 items-baseline text-sm text-ink-1">
-            {/* A margin rather than a space: the id is monospaced and the model
-                name is not, so a word space between them reads as one token. */}
-            <span className="mr-2.5 shrink-0 font-mono text-[0.6875rem] text-ink-3">
-              {comparison.short_id}
-            </span>
-            <span className="min-w-0 truncate">
-              {comparison.baseline?.model_display_name ?? "—"}
-              <span className="text-ink-3"> vs </span>
-              {comparison.candidate?.model_display_name ?? "—"}
-              <span className="text-ink-3"> over {comparison.dataset_slug}</span>
-            </span>
+          <ShortIdCell value={comparison.short_id} title={comparison.id} />
+          <span className="min-w-0 truncate text-sm text-ink-1">
+            {comparison.baseline?.model_display_name ?? "—"}
+            <span className="text-ink-3"> vs </span>
+            {comparison.candidate?.model_display_name ?? "—"}
           </span>
+          <DatasetCell slug={comparison.dataset_slug} />
+          {/* Both sides, in the order they ran. One figure would have to be
+              their sum, which hides that one model took four times the other. */}
+          <ComparisonDurationCell comparison={comparison} />
 
           {/* One track whether it holds a verdict or a phase, so the date and
               the trash sit on the same edge while a comparison is still going. */}

@@ -20,7 +20,18 @@
 # This list is a starting point, never a limit: any model key or Hugging Face URL
 # can be downloaded, so a stale registry cannot block anyone.
 #
-# verified_on: 2026-08-04
+# How an entry gets verified, since "the LM Studio API says so" is only available
+# for models already on disk: LM Studio's catalog is not enumerable from the REST
+# API or the CLI (`/api/v0/models` on lmstudio.ai is a 404, and `lms get` is an
+# interactive search that downloads). So a key and its download size come from
+# that model's own catalog page at lmstudio.ai/models/<slug>, which is also where
+# LM Studio states the family's capabilities — and where a per-size vision claim
+# is *not* available, because that page speaks for the family. Per-size vision is
+# therefore taken from the publisher's own model card, one size at a time. Once a
+# model is downloaded, `GET /api/v1/models` reports `capabilities.vision` for
+# real, and that is the last word.
+#
+# verified_on: 2026-08-05
 
 version: 1
 
@@ -69,6 +80,65 @@ families:
       - key: qwen/qwen2.5-vl-32b
         params: "32B"
         download_gb: 19.35
+        vision: true
+
+  - id: gemma-4
+    name: Gemma 4
+    publisher: Google
+    released: "2026"
+    license: Gemma Terms of Use
+    # Vision is checked per size rather than inherited from the family, which is
+    # the rule Gemma 3 taught. Each entry below was read off its own model card
+    # at huggingface.co/google/gemma-4-<size>, where the "Supported Modalities"
+    # line reads "Text, Image, Audio" for all three. The family does go larger —
+    # 26B-A4B and 31B — and those are downloadable by key without being listed.
+    #
+    # The E sizes are named for their *effective* parameters, not their total:
+    # E2B carries 5.1B weights and activates about 2.3B per token through
+    # per-layer embeddings. `params` is the total, because that is what has to
+    # fit in memory; `variant` is what LM Studio calls the model, so the card
+    # keeps one name either side of the download.
+    models:
+      - key: google/gemma-4-e2b
+        params: "5.1B"
+        variant: E2B
+        download_gb: 4.20
+        vision: true
+      - key: google/gemma-4-e4b
+        params: "7.9B"
+        variant: E4B
+        download_gb: 5.90
+        vision: true
+      - key: google/gemma-4-12b
+        params: "12B"
+        download_gb: 7.40
+        vision: true
+
+  - id: glm-4.6v
+    name: GLM-4.6V-Flash
+    publisher: Z.ai
+    released: "2025"
+    license: MIT
+    # One size, so the catalog page's "GLM-4.6V-Flash models support tool use,
+    # vision input, and reasoning" is a per-size claim already.
+    models:
+      - key: zai-org/glm-4.6v-flash
+        params: "9B"
+        download_gb: 8.00
+        vision: true
+
+  - id: olmocr-2
+    name: olmOCR 2
+    publisher: Ai2
+    released: "2025"
+    license: Apache-2.0
+    # Also one size. Document-transcription trained, which is a different shape
+    # of vision model from the general VLMs above — worth having in a tool whose
+    # datasets include OCR and invoice extraction, and no claim about which wins.
+    models:
+      - key: allenai/olmocr-2-7b
+        params: "7B"
+        download_gb: 4.70
         vision: true
 
   - id: gemma-3

@@ -1,7 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, FolderInput, Loader2, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FolderInput,
+  FolderOpen,
+  Loader2,
+  ShieldCheck,
+} from "lucide-react";
 import { ApiError, importDataset, validateImport, type ImportReport } from "@/lib/api";
+import { DirectoryPicker } from "./DirectoryPicker";
 
 /**
  * Import a directory of your own images and Ground Truth.
@@ -21,6 +29,7 @@ export function ImportDatasetPanel({ onImported }: { onImported: (slug: string) 
   const [name, setName] = useState("");
   const [licenseName, setLicenseName] = useState("");
   const [report, setReport] = useState<ImportReport | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const queryClient = useQueryClient();
 
   const body = () => ({
@@ -68,14 +77,31 @@ export function ImportDatasetPanel({ onImported }: { onImported: (slug: string) 
       </header>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field
-          label="Directory"
-          value={path}
-          onChange={setPath}
-          placeholder="C:\\data\\my-benchmark"
-          mono
-          span
-        />
+        {/* Typing a path stays available beside the picker rather than being
+            replaced by it: pasting one from Explorer's address bar is faster
+            than clicking down to it, and a network share may not be reachable
+            from where the picker starts. */}
+        <div className="flex items-end gap-2 sm:col-span-2">
+          {/* `grow`, not `span`: inside a flex row a block label sizes to its
+              content, which left the longest field on the form the shortest one
+              on screen. A path is the widest thing anyone types here. */}
+          <Field
+            label="Directory"
+            value={path}
+            onChange={setPath}
+            placeholder="C:\\data\\my-benchmark"
+            mono
+            grow
+          />
+          <button
+            type="button"
+            onClick={() => setBrowsing(true)}
+            className="inline-flex shrink-0 items-center gap-2 rounded-md bg-surface-2 px-3 py-[0.4375rem] text-sm text-ink-1 hover:bg-surface-3"
+          >
+            <FolderOpen size="0.875rem" />
+            Browse
+          </button>
+        </div>
         <Field label="Slug" value={slug} onChange={setSlug} placeholder="my-benchmark-mini" mono />
         <Field label="Name" value={name} onChange={setName} placeholder="My Benchmark" />
         <Field
@@ -125,8 +151,44 @@ export function ImportDatasetPanel({ onImported }: { onImported: (slug: string) 
       )}
 
       {report && <Report report={report} />}
+
+      {browsing && (
+        <DirectoryPicker
+          initialPath={path.trim()}
+          onChoose={(chosen) => {
+            setPath(chosen);
+            // A new folder makes the previous report describe a different
+            // directory, and a stale green tick above a changed path is how
+            // someone imports the wrong thing.
+            setReport(null);
+            // Only when nothing has been typed: overwriting a slug someone
+            // chose deliberately would be worse than leaving a blank.
+            setSlug((current) => current || suggestSlug(chosen));
+            setBrowsing(false);
+          }}
+          onClose={() => setBrowsing(false)}
+        />
+      )}
     </div>
   );
+}
+
+/**
+ * A slug from the folder's own name — lowercased, punctuation collapsed.
+ *
+ * The slug becomes a directory name and part of every URL that mentions the
+ * dataset, so it is restricted to the manifest's alphabet. Only ever a starting
+ * point: the field stays editable and this never overwrites a typed value.
+ */
+function suggestSlug(directory: string): string {
+  // Both separators: the app is developed on Windows and the paths it is handed
+  // are backslashed, but the same field takes a POSIX path on any other machine.
+  const leaf = directory.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return leaf
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
 }
 
 function Report({ report }: { report: ImportReport }) {
@@ -190,16 +252,23 @@ function Field({
   placeholder,
   mono = false,
   span = false,
+  grow = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder: string;
   mono?: boolean;
+  /** Full width of the form grid. */
   span?: boolean;
+  /** Takes the free space of a flex row. `min-w-0` so a long value truncates
+   *  rather than pushing whatever sits beside it off the edge. */
+  grow?: boolean;
 }) {
   return (
-    <label className={`block text-xs ${span ? "sm:col-span-2" : ""}`}>
+    <label
+      className={`block text-xs ${span ? "sm:col-span-2" : ""} ${grow ? "min-w-0 flex-1" : ""}`}
+    >
       <span className="text-ink-3">{label}</span>
       <input
         value={value}

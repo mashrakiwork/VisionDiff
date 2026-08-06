@@ -209,11 +209,15 @@ def _record_from_registry(entry: RegistryModel) -> ModelRecord:
     Every curated entry is vision-capable by construction — that is the entry
     criterion for the registry — so `is_vision` is true here without needing LM
     Studio to confirm it.
+
+    The name is the family plus what LM Studio calls the size, which is usually
+    but not always its parameter count: the card has to carry the same name
+    before and after the download, or the same model reads as two.
     """
     publisher, _, _name = entry.key.partition("/")
     return ModelRecord(
         key=entry.key,
-        display_name=f"{entry.family_name} {entry.params}".strip(),
+        display_name=f"{entry.family_name} {entry.display_size}".strip(),
         publisher=entry.publisher or publisher,
         params=entry.params,
         size_bytes=entry.download_bytes,

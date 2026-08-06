@@ -42,6 +42,20 @@ class RegistryModel:
     publisher: str
     released: str
     license_name: str
+    #: What this size is *called*, when that is not its parameter count.
+    #:
+    #: Almost always empty, because a size and its name are the same string:
+    #: ``Qwen3-VL`` plus ``8B`` is what LM Studio calls the model once it is on
+    #: disk. Gemma 4 breaks that — ``google/gemma-4-e2b`` carries 5.1B weights
+    #: and is named for the ~2B it activates per token — so a card built from the
+    #: parameter count would read *Gemma 4 5.1B* before the download and *Gemma 4
+    #: E2B* after it, which is one model wearing two names in one list.
+    variant: str = ""
+
+    @property
+    def display_size(self) -> str:
+        """The name LM Studio will use, which is not always the size."""
+        return self.variant or self.params
 
     @property
     def download_bytes(self) -> int:
@@ -81,6 +95,7 @@ def _parse(raw: dict[str, Any]) -> Registry:
                 RegistryModel(
                     key=key,
                     params=str(entry.get("params", "")),
+                    variant=str(entry.get("variant", "")),
                     download_gb=float(entry.get("download_gb", 0.0)),
                     family_id=family.get("id", ""),
                     family_name=family.get("name", ""),

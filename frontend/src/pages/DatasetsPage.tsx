@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -17,6 +18,7 @@ import {
   type TaskType,
 } from "@/lib/api";
 import { DatasetCard } from "@/components/DatasetCard";
+import { DatasetSettingsDialog } from "@/components/DatasetSettingsDialog";
 import { ImportDatasetPanel } from "@/components/ImportDatasetPanel";
 import { SampleBrowser } from "@/components/SampleBrowser";
 
@@ -47,6 +49,13 @@ export function DatasetsPage({
   });
 
   const selected = data?.datasets.find((dataset) => dataset.slug === section);
+
+  // Which dataset the settings dialog is open over, by slug. Deliberately not in
+  // the URL: a modal that reopens on refresh is a modal you cannot get out of by
+  // reloading, and unlike the sample lightbox there is nothing here worth
+  // linking to.
+  const [editing, setEditing] = useState("");
+  const editable = data?.datasets.find((dataset) => dataset.slug === editing);
 
   if (section === "import") {
     return (
@@ -153,6 +162,7 @@ export function DatasetsPage({
               key={dataset.slug}
               dataset={dataset}
               onOpen={() => onSectionChange(dataset.slug)}
+              onEdit={dataset.is_editable ? () => setEditing(dataset.slug) : undefined}
             />
           ))}
         </div>
@@ -160,8 +170,19 @@ export function DatasetsPage({
 
       <p className="pt-1 text-xs text-ink-3">
         Every bundled dataset is generated in-repo from a fixed seed and is MIT-licensed — nothing
-        is redistributed, and ground truth is exact by construction rather than annotated.
+        is redistributed, and ground truth is exact by construction rather than annotated. Those are
+        labelled <span className="text-ink-2">Default</span> and cannot be edited or deleted: a run
+        over one is comparable with a run taken on another machine, which only holds while they are
+        identical everywhere.
       </p>
+
+      {editable && (
+        <DatasetSettingsDialog
+          dataset={editable}
+          onClose={() => setEditing("")}
+          onDeleted={() => setEditing("")}
+        />
+      )}
     </div>
   );
 }

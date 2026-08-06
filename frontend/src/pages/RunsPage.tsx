@@ -29,12 +29,12 @@ import {
   type Run,
   type RunParameters,
 } from "@/lib/api";
+import { DatasetCell, DurationCell, ShortIdCell } from "@/components/ListCells";
 import { PredictionTable } from "@/components/PredictionTable";
 import { SeeAllInHistory } from "@/components/SeeAllInHistory";
 import { RunConsole } from "@/components/RunConsole";
 import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { RunScorecard } from "@/components/RunScorecard";
-import { formatDuration } from "@/lib/format";
 
 /**
  * Start a Run, watch it, read its Scorecard.
@@ -274,14 +274,19 @@ function NewRun({
 /**
  * The column tracks every run row shares.
  *
- * Each row is its own grid, so every track but the title must be a fixed length:
- * an `auto` track sizes to that row's own content, which is the flex behaviour
- * this replaced — a row with a comparison badge pushed its score and date
- * somewhere different from a row without one, and a column of numbers that does
- * not share an edge is hard to read down.
+ * Each row is its own grid, so every track but the model name must be a fixed
+ * length: an `auto` track sizes to that row's own content, which is the flex
+ * behaviour this replaced — a row with a comparison badge pushed its score and
+ * date somewhere different from a row without one, and a column of numbers that
+ * does not share an edge is hard to read down.
+ *
+ * Status · id · model · dataset · badges · score · duration · date · delete. The
+ * dataset and the duration used to be prose appended to the model name, which
+ * put them at a different x on every line; they are facts about the measurement
+ * like the score is, so they get tracks like the score has.
  */
 const ROW_GRID =
-  "grid grid-cols-[1.25rem_5rem_minmax(0,1fr)_6.5rem_8.5rem_7.25rem_2rem] items-center";
+  "grid grid-cols-[1.25rem_5rem_minmax(0,1fr)_11.5rem_9rem_3.5rem_4.5rem_7.25rem_2rem] items-center";
 
 /**
  * One row in the recent-runs list, with its own delete control.
@@ -361,25 +366,23 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
           {/* The handle that matches this row to an option in the comparison's
               reuse picker. Four runs of one model over one dataset in an
               afternoon are otherwise indistinguishable in a dropdown. */}
-          <span className="truncate font-mono text-[0.6875rem] text-ink-3" title={run.id}>
-            {run.short_id}
-          </span>
+          <ShortIdCell value={run.short_id} title={run.id} />
           <span className="min-w-0 truncate text-left text-sm text-ink-1">
             {run.model_display_name}
-            <span className="text-ink-3"> over </span>
-            {run.dataset_slug}
+          </span>
+          <DatasetCell slug={run.dataset_slug} />
+
+          {/* Both chips share one track. They qualify the run rather than
+              measure it, so they sit together and away from the numbers. */}
+          <span className="flex min-w-0 items-center gap-1 overflow-hidden">
             {run.run_seq > 1 && (
               <span
-                className="text-ink-3"
+                className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] whitespace-nowrap text-ink-3"
                 title={`Run ${run.run_seq} with this exact fingerprint — same model, dataset and settings as an earlier run. Re-runs never overwrite, so comparing them measures how much the model varies between identical runs.`}
               >
-                {" "}
-                · re-run #{run.run_seq}
+                re-run #{run.run_seq}
               </span>
             )}
-          </span>
-
-          <span className="justify-self-start">
             {run.comparison_count > 0 && (
               <span
                 className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] whitespace-nowrap text-ink-3"
@@ -390,17 +393,29 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
             )}
           </span>
 
-          <span className="tnum justify-self-end text-sm whitespace-nowrap text-ink-2">
-            {run.status === "completed" ? (
+          {/* Score and duration are adjacent tracks, so a running row can hand
+              its progress readout both of them — "loading model…" does not fit
+              in the width of "0.778". */}
+          {run.status === "completed" ? (
+            <>
               <span
-                title={`Mean score ${run.mean_score.toFixed(3)} across ${run.sample_count} samples, and ${formatDuration(run.total_wall_clock_ms)} of inference time. Model loading and the discarded warm-up are not counted in the time.`}
+                className="tnum justify-self-end text-sm whitespace-nowrap text-ink-1"
+                title={`Mean score ${run.mean_score.toFixed(3)} across ${run.sample_count} samples.`}
               >
-                {run.mean_score.toFixed(3)} · {formatDuration(run.total_wall_clock_ms)}
+                {run.mean_score.toFixed(3)}
               </span>
-            ) : running ? (
+              <DurationCell ms={run.total_wall_clock_ms} />
+            </>
+          ) : running ? (
+            <span className="col-span-2 flex items-center justify-end gap-1.5 whitespace-nowrap">
               <RunRowProgress run={run} />
-            ) : null}
-          </span>
+            </span>
+          ) : (
+            <>
+              <span />
+              <span />
+            </>
+          )}
 
           <span className="justify-self-end text-xs whitespace-nowrap text-ink-3">
             {new Date(run.created_at).toLocaleString(undefined, {

@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     comparisons,
     datasets,
+    filesystem,
     hardware,
     health,
     history,
@@ -20,6 +21,9 @@ api_router.include_router(health.router, prefix="/v1")
 api_router.include_router(hardware.router, prefix="/v1")
 api_router.include_router(models.router, prefix="/v1")
 api_router.include_router(datasets.router, prefix="/v1")
+# Directory names only, for the import screen's folder picker. A browser cannot
+# reveal an absolute path, and the import API takes one.
+api_router.include_router(filesystem.router, prefix="/v1")
 api_router.include_router(runs.router, prefix="/v1")
 api_router.include_router(comparisons.router, prefix="/v1")
 # Report exports hang off a Comparison's path but live in their own module: they

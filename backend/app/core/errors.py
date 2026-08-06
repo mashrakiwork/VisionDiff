@@ -103,6 +103,37 @@ class DatasetInvalidError(VisionDiffError):
     code = "dataset_invalid"
 
 
+class DatasetNotEditableError(VisionDiffError):
+    """The Dataset exists but must not be changed or removed.
+
+    Two reasons, and the message says which. A built-in is generated from a seed
+    and is the same on every machine, which is what makes a Run over it
+    comparable with someone else's; editing one in place would quietly break
+    that, and deleting one is undone by re-running the generator anyway.
+
+    A Dataset something has already measured is the other. Its identity is inside
+    the Fingerprint of every Run over it, so changing it would leave stored Runs
+    describing a Dataset that no longer exists — the precise failure the content
+    hash is there to prevent.
+    """
+
+    http_status = status.HTTP_409_CONFLICT
+    code = "dataset_not_editable"
+
+
+class PathNotBrowsableError(VisionDiffError):
+    """A directory the folder picker cannot list.
+
+    Missing, not a directory, or refused by the operating system. One class for
+    all three because the caller does the same thing with each — say so and stay
+    where it was — and because distinguishing "does not exist" from "you may not
+    look" is a distinction the filesystem itself declines to make reliably.
+    """
+
+    http_status = status.HTTP_400_BAD_REQUEST
+    code = "path_not_browsable"
+
+
 class RunNotFoundError(VisionDiffError):
     http_status = status.HTTP_404_NOT_FOUND
     code = "run_not_found"

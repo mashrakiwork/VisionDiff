@@ -251,6 +251,19 @@ export interface Dataset {
   content_hash: string;
   is_builtin: boolean;
   thumbnail: string;
+
+  /**
+   * Runs and Comparisons recorded against this Dataset.
+   *
+   * Nonzero locks it. The content hash covers the manifest, so it is inside the
+   * Fingerprint of everything measured here, and a rename would leave those
+   * describing a Dataset that no longer exists.
+   */
+  measurement_count: number;
+  /** Whether Edit and Delete are offered at all. */
+  is_editable: boolean;
+  /** Why not, in the words the tooltip shows. Empty when it is editable. */
+  not_editable_reason: string;
 }
 
 export interface DatasetList {
@@ -329,6 +342,79 @@ export const validateImport = (body: ImportRequest) =>
 
 export const importDataset = (body: ImportRequest) =>
   request<ImportReport>("/datasets/import", { method: "POST", body: JSON.stringify(body) });
+
+// --- the folder picker ----------------------------------------------------------
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  /**
+   * Whether this folder holds an `images/` directory and a ground-truth file.
+   *
+   * A hint for the eye while browsing, never a verdict. **Check** is what
+   * validates, and it reads every row.
+   */
+  looks_importable: boolean;
+}
+
+export interface DirectoryListing {
+  path: string;
+  /** The directory above, or empty at a root — where "up" would loop in place. */
+  parent: string;
+  /** Drive letters on Windows, `/` and home elsewhere. Always present. */
+  roots: DirectoryEntry[];
+  entries: DirectoryEntry[];
+  truncated: boolean;
+}
+
+/**
+ * Subdirectories of one directory, for the import screen's folder picker.
+ *
+ * The browser cannot do this itself, which is the whole reason it is an
+ * endpoint: `webkitdirectory` and the File System Access API both withhold the
+ * absolute path, and the import API takes one. VisionDiff already reads and
+ * deletes files on this machine, so listing folder names is strictly less
+ * capability than it has — but it is still names only, never contents.
+ */
+export const browseDirectories = (path = "") =>
+  request<DirectoryListing>(`/filesystem/directories?path=${encodeURIComponent(path)}`);
+
+/**
+ * What an edit may change: how an imported Dataset is *described*.
+ *
+ * Ground Truth, Samples and images are absent on purpose. They are what a Run
+ * measured, and the case for a Verdict rests on their not moving underneath it.
+ * A Dataset whose answers are wrong is deleted and re-imported from a corrected
+ * source — honestly a different Dataset, because it produces different Scores.
+ */
+export interface DatasetEdit {
+  name: string;
+  description: string;
+  license_name: string;
+  license_url: string;
+  attribution: string;
+}
+
+/**
+ * Rewrite an imported Dataset's manifest.
+ *
+ * Refused for a built-in and refused once anything has been measured against it;
+ * `is_editable` says which up front so the UI can explain rather than fail.
+ */
+export const editDataset = (slug: string, body: DatasetEdit) =>
+  request<Dataset>(`/datasets/${slug}`, { method: "PATCH", body: JSON.stringify(body) });
+
+/**
+ * Remove an imported Dataset from disk and from the index. Real files.
+ *
+ * Guarded the way model deletion is: an explicit confirm, containment re-checked
+ * immediately before removal, and a flat refusal for anything not imported.
+ */
+export const deleteDataset = (slug: string) =>
+  request<{ slug: string; deleted: boolean; samples_deleted: number; path: string }>(
+    `/datasets/${slug}?confirm=true`,
+    { method: "DELETE" },
+  );
 
 // --- runs ---------------------------------------------------------------------
 

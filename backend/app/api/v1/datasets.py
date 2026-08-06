@@ -20,13 +20,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import DatasetInvalidError, DatasetNotFoundError
+from app.core.errors import (
+    ConfirmationRequiredError,
+    DatasetInvalidError,
+    DatasetNotEditableError,
+    DatasetNotFoundError,
+)
 from app.core.glossary import TaskType
 from app.core.logging import get_logger
-from app.datasets import importer
+from app.datasets import importer, maintenance
 from app.datasets.loader import sync_datasets
 from app.datasets.registry import find_package
-from app.db.models import Dataset, Sample
+from app.db.models import Comparison, Dataset, Run, Sample
 from app.db.session import get_db
 
 log = get_logger(__name__)
@@ -68,8 +73,16 @@ class DatasetOut(BaseModel):
     is_builtin: bool
     thumbnail: str
 
+    #: Runs and Comparisons recorded against this Dataset. Nonzero locks it: its
+    #: identity is inside their Fingerprints, so changing it would leave a stored
+    #: measurement describing a Dataset that no longer exists.
+    measurement_count: int = 0
+    #: Whether the UI should offer Edit and Delete at all, and why not.
+    is_editable: bool = False
+    not_editable_reason: str = ""
+
     @classmethod
-    def from_row(cls, row: Dataset) -> DatasetOut:
+    def from_row(cls, row: Dataset, measurement_count: int = 0) -> DatasetOut:
         return cls(
             slug=row.slug,
             version=row.version,
@@ -84,7 +97,33 @@ class DatasetOut(BaseModel):
             content_hash=row.content_hash,
             is_builtin=row.is_builtin,
             thumbnail=row.thumbnail_path,
+            measurement_count=measurement_count,
+            is_editable=not row.is_builtin and measurement_count == 0,
+            not_editable_reason=_not_editable_reason(row, measurement_count),
         )
+
+
+def _not_editable_reason(row: Dataset, measurement_count: int) -> str:
+    """Why a Dataset is locked, in the words the tooltip shows.
+
+    Stated rather than left to the UI to infer from two booleans: the two reasons
+    are unrelated, and which one applies is the whole content of the message.
+    """
+    if row.is_builtin:
+        return (
+            "Built-in datasets are generated from a fixed seed, so a run over one is "
+            "comparable with a run taken on another machine. Import a copy to change it."
+        )
+    if measurement_count:
+        one = measurement_count == 1
+        return (
+            f"{measurement_count} {'measurement was' if one else 'measurements were'} taken "
+            "against this dataset. Its content hash is part of "
+            f"{'its fingerprint' if one else 'their fingerprints'}, so editing or deleting it "
+            f"would leave {'it' if one else 'them'} describing a dataset that no longer exists. "
+            f"Delete {'that run or comparison' if one else 'those runs and comparisons'} first."
+        )
+    return ""
 
 
 class DatasetListOut(BaseModel):
@@ -124,13 +163,35 @@ async def list_datasets(session: AsyncSession = Depends(get_db)) -> DatasetListO
     that needed a restart to notice would be a bug report waiting to happen.
     """
     report = await sync_datasets(session)
-    rows = (await session.execute(select(Dataset).order_by(Dataset.slug))).scalars().all()
+    rows = [
+        row
+        for row in (await session.execute(select(Dataset).order_by(Dataset.slug))).scalars().all()
+        if row.slug not in report.missing
+    ]
+    usage = await _measurement_counts(session)
 
     return DatasetListOut(
-        datasets=[DatasetOut.from_row(row) for row in rows if row.slug not in report.missing],
-        total_samples=sum(row.sample_count for row in rows if row.slug not in report.missing),
+        datasets=[DatasetOut.from_row(row, usage.get(row.id, 0)) for row in rows],
+        total_samples=sum(row.sample_count for row in rows),
         rejected=report.rejected,
     )
+
+
+async def _measurement_counts(session: AsyncSession) -> dict[str, int]:
+    """Runs plus Comparisons per Dataset id, in two queries rather than per row.
+
+    Both are counted because both hold a foreign key to the Dataset and both are
+    measurements: a Comparison's Verdict is as much a statement about this
+    Dataset as a Run's Scorecard is.
+    """
+    counts: dict[str, int] = {}
+    for table in (Run, Comparison):
+        rows = await session.execute(
+            select(table.dataset_id, func.count()).group_by(table.dataset_id)
+        )
+        for dataset_id, count in rows.all():
+            counts[dataset_id] = counts.get(dataset_id, 0) + int(count)
+    return counts
 
 
 @router.post("/datasets/sync", response_model=DatasetListOut)
@@ -141,7 +202,8 @@ async def sync(session: AsyncSession = Depends(get_db)) -> DatasetListOut:
 
 @router.get("/datasets/{slug}", response_model=DatasetOut)
 async def get_dataset(slug: str, session: AsyncSession = Depends(get_db)) -> DatasetOut:
-    return DatasetOut.from_row(await _require_dataset(session, slug))
+    row = await _require_dataset(session, slug)
+    return DatasetOut.from_row(row, (await _measurement_counts(session)).get(row.id, 0))
 
 
 @router.get("/datasets/{slug}/samples", response_model=SampleListOut)
@@ -319,4 +381,106 @@ async def _require_dataset(session: AsyncSession, slug: str) -> Dataset:
     row = (await session.execute(select(Dataset).where(Dataset.slug == slug))).scalar_one_or_none()
     if row is None:
         raise DatasetNotFoundError(f"Dataset '{slug}' does not exist.")
+    return row
+
+
+# --- editing and removing an import -------------------------------------------
+
+
+class DatasetEditRequest(BaseModel):
+    """What an edit may change: the description, never the data.
+
+    Ground Truth, Samples and images are absent on purpose. They are what a Run
+    measured, and the case for a Verdict rests on their not moving underneath it.
+    A Dataset whose answers are wrong is deleted and re-imported from a corrected
+    source, which is honestly a different Dataset because it produces different
+    Scores.
+    """
+
+    name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=4000)
+    license_name: str = Field(default="unknown", max_length=128)
+    license_url: str = Field(default="", max_length=512)
+    attribution: str = Field(default="", max_length=2000)
+
+
+@router.patch("/datasets/{slug}", response_model=DatasetOut)
+async def edit_dataset(
+    slug: str,
+    request: Annotated[DatasetEditRequest, Body()],
+    session: AsyncSession = Depends(get_db),
+) -> DatasetOut:
+    """Rewrite an imported Dataset's manifest.
+
+    Refused for a built-in, and refused once anything has been measured against
+    it — the content hash covers the manifest, so a rename really does change the
+    Dataset's identity, and a stored Run's Fingerprint carries the old one.
+    """
+    await _require_unlocked(session, slug)
+
+    maintenance.edit_dataset(
+        slug,
+        name=request.name,
+        description=request.description,
+        license_name=request.license_name,
+        license_url=request.license_url,
+        attribution=request.attribution,
+    )
+    # Through the ordinary sync, so the row is updated by the same code path that
+    # notices a dataset changed on disk for any other reason.
+    await sync_datasets(session)
+    return await get_dataset(slug, session)
+
+
+class DatasetDeletedOut(BaseModel):
+    slug: str
+    deleted: bool
+    samples_deleted: int
+    path: str
+
+
+@router.delete("/datasets/{slug}", response_model=DatasetDeletedOut)
+async def delete_dataset(
+    slug: str,
+    confirm: Annotated[bool, Query(description="Required. This removes files from disk.")] = False,
+    session: AsyncSession = Depends(get_db),
+) -> DatasetDeletedOut:
+    """Remove an imported Dataset from disk and from the index.
+
+    Real files, so it takes the same shape as deleting a Model: an explicit
+    ``confirm``, a containment re-check immediately before the removal, and a
+    flat refusal for anything the app did not import.
+    """
+    row = await _require_unlocked(session, slug)
+    if not confirm:
+        raise ConfirmationRequiredError(
+            f"Deleting '{row.name}' removes {row.sample_count} samples and their images from disk.",
+            remedy="Re-send with confirm=true.",
+        )
+
+    sample_count = row.sample_count
+    path = maintenance.delete_dataset(slug)
+
+    # The row goes after the directory, not before: a failed removal must leave
+    # the index describing what is still there. Samples cascade with it.
+    await session.delete(row)
+    await session.commit()
+
+    return DatasetDeletedOut(slug=slug, deleted=True, samples_deleted=sample_count, path=str(path))
+
+
+async def _require_unlocked(session: AsyncSession, slug: str) -> Dataset:
+    """The Dataset, if it may be changed at all. Otherwise the reason it may not.
+
+    Checked here rather than in :mod:`app.datasets.maintenance` because "has
+    anything measured this?" is a database question, and the disk layer has no
+    business knowing about Runs.
+    """
+    row = await _require_dataset(session, slug)
+    measurements = (await _measurement_counts(session)).get(row.id, 0)
+    if row.is_builtin or measurements:
+        raise DatasetNotEditableError(
+            f"'{row.name}' cannot be changed.",
+            remedy=_not_editable_reason(row, measurements),
+        )
     return row

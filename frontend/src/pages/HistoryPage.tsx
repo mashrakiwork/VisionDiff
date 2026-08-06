@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   CheckCircle2,
@@ -9,9 +9,13 @@ import {
   Loader2,
   PlayCircle,
   Search,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import {
+  ApiError,
+  deleteComparison,
+  deleteRun,
   getHistory,
   reportUrl,
   TERMINAL_COMPARISON_STATUSES,
@@ -21,7 +25,12 @@ import {
   type HistoryKind,
   type Run,
 } from "@/lib/api";
-import { formatDuration } from "@/lib/format";
+import {
+  ComparisonDurationCell,
+  DatasetCell,
+  DurationCell,
+  ShortIdCell,
+} from "@/components/ListCells";
 
 const KINDS = ["all", "comparison", "run"] as const;
 
@@ -229,10 +238,15 @@ function PageButton({
  * Fixed rather than `auto` for the same reason as the runs and comparisons
  * lists: each row is its own grid, so an `auto` track sizes to that row alone
  * and the columns stagger down the page.
+ *
+ * Status · kind · id · subject · dataset · duration · outcome · date · delete ·
+ * report. A comparison row leaves the duration track empty rather than closing
+ * it up, so a run and a comparison read down the same columns.
  */
 const ROW_GRID =
-  "grid grid-cols-[1.25rem_1.25rem_minmax(0,1fr)_10rem_7rem_7.5rem] " +
-  "lg:grid-cols-[1.25rem_5.5rem_minmax(0,1fr)_10rem_7rem_7.5rem] items-center";
+  "grid grid-cols-[1.25rem_1.25rem_4.5rem_minmax(0,1fr)_11.5rem_8.5rem_9rem_6.75rem_2rem_7.5rem] " +
+  "lg:grid-cols-[1.25rem_5.5rem_4.5rem_minmax(0,1fr)_11.5rem_8.5rem_9rem_6.75rem_2rem_7.5rem] " +
+  "items-center";
 
 /**
  * One row of the archive.
@@ -245,10 +259,13 @@ const ROW_GRID =
  * real link, so middle-click opens it in a background tab and hovering shows
  * where it goes.
  *
- * Deletion deliberately has no control here. The archive is where you go to find
- * something, and a trash icon on every row of a list you scroll through looking
- * for things is how measurements get lost by accident. Both detail pages keep
- * theirs.
+ * Deletion works exactly as it does on the list the row came from, and for the
+ * same reason the archive exists at all: this is the only screen that browses
+ * everything, so it is where you find the thing you want gone, and sending you
+ * to another tab to remove what you are already looking at is a worse outcome
+ * than the accident a missing control was meant to prevent. The safeguard is the
+ * confirmation rather than the absence — nothing is removed by a single click,
+ * and the confirmation names what it costs.
  */
 function HistoryRow({
   entry,
@@ -257,120 +274,178 @@ function HistoryRow({
   entry: HistoryEntry;
   onOpen: (page: "runs" | "compare", id: string) => void;
 }) {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+
   const { comparison, run } = entry;
   const hasReport = comparison?.status === "completed";
   const label = comparison
     ? `${comparison.baseline?.model_display_name ?? "?"} against ${comparison.candidate?.model_display_name ?? "?"}`
     : `run ${run?.short_id ?? entry.id}`;
+  const running = isRunning(entry);
+
+  const remove = useMutation({
+    // The two endpoints answer with different shapes and neither answer is
+    // used, so this discards both rather than widening the mutation's type to a
+    // union nothing reads.
+    mutationFn: async (): Promise<void> => {
+      if (comparison) await deleteComparison(comparison.id);
+      else await deleteRun(entry.id);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["history"] });
+      // Both working lists keep a tail of the same rows, and deleting a run
+      // changes every comparison's sides while deleting a comparison changes
+      // every run's "in N comparisons" count. Neither is worth reasoning about
+      // per case, so both are refetched either way.
+      queryClient.invalidateQueries({ queryKey: ["runs"] });
+      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
+      setConfirming(false);
+    },
+  });
 
   return (
     <div className="relative overflow-hidden rounded-lg border border-surface-2 bg-surface-1 hover:bg-surface-2">
-      <button
-        onClick={() => onOpen(comparison ? "compare" : "runs", entry.id)}
-        aria-label={`Open ${label}`}
-        className="absolute inset-0 cursor-pointer"
-      />
+      {!confirming && (
+        <button
+          onClick={() => onOpen(comparison ? "compare" : "runs", entry.id)}
+          aria-label={`Open ${label}`}
+          className="absolute inset-0 cursor-pointer"
+        />
+      )}
 
-      <div className={`pointer-events-none relative gap-3 px-4 py-3 ${ROW_GRID}`}>
-        {comparison ? (
-          <ComparisonStatusIcon status={comparison.status} />
-        ) : (
-          <RunStatusIcon status={run?.status ?? "queued"} />
-        )}
-
-        {/* The word drops below `lg` and the icon carries the distinction, so a
-            narrower window spends the width on model names instead. */}
-        <span className="flex items-center gap-1.5 text-[0.6875rem] text-ink-3">
-          {comparison ? <GitCompare size="0.6875rem" /> : <PlayCircle size="0.6875rem" />}
-          <span className="hidden lg:inline">{comparison ? "comparison" : "run"}</span>
-        </span>
-
-        {comparison ? (
-          <ComparisonSummary comparison={comparison} />
-        ) : run ? (
-          <RunSummary run={run} />
-        ) : (
-          <span />
-        )}
-
-        <span className="justify-self-end text-xs whitespace-nowrap">
-          {comparison ? <VerdictCell comparison={comparison} /> : <ScoreCell run={run} />}
-        </span>
-
-        <span className="tnum justify-self-end text-xs whitespace-nowrap text-ink-3">
-          {new Date(entry.at).toLocaleString(undefined, {
-            month: "short",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </span>
-
-        {/* Straight to the self-contained file, which is what the archive is
-            most often opened to fetch. Labelled and full height rather than a
-            bare icon: it sits on top of a row-sized target that goes somewhere
-            different, so what separates the two has to be obvious before the
-            click rather than after. The negative margins cancel the row's own
-            padding, so the control reaches the row's edges instead of floating
-            short of them. */}
-        {hasReport && comparison ? (
-          <a
-            href={reportUrl(comparison.id, "html")}
-            target="_blank"
-            rel="noreferrer"
-            title="Open the self-contained HTML report in a new tab"
-            aria-label={`Open the report for ${label}`}
-            className="pointer-events-auto -my-3 -mr-4 flex items-center justify-center gap-1.5 self-stretch bg-[var(--color-accent)] text-xs font-medium text-surface-0 transition-opacity hover:opacity-90"
+      {confirming ? (
+        <div className="relative flex flex-wrap items-center justify-end gap-2 px-4 py-3">
+          {/* What it costs, at the moment of confirming. A comparison is a
+              conclusion and its runs survive; a run is the measurement, and the
+              comparisons resting on it lose that side's raw answers. */}
+          <span className="mr-auto text-xs text-ink-2">
+            {comparison
+              ? `Delete comparison ${comparison.short_id}? Both of its runs are kept.`
+              : run && run.comparison_count > 0
+                ? `Delete run ${run.short_id} permanently? ${run.comparison_count} comparison${
+                    run.comparison_count === 1 ? "" : "s"
+                  } will lose this side's answers.`
+                : `Delete run ${run?.short_id ?? ""} permanently?`}
+          </span>
+          <button
+            onClick={() => remove.mutate()}
+            disabled={remove.isPending}
+            className="rounded-md bg-[var(--color-regress)] px-2.5 py-1 text-xs font-medium text-surface-0 hover:opacity-90 disabled:opacity-50"
           >
-            <ExternalLink size="0.8125rem" />
-            Open report
-          </a>
-        ) : (
-          <span />
-        )}
-      </div>
+            Delete
+          </button>
+          <button
+            onClick={() => setConfirming(false)}
+            className="rounded-md bg-surface-2 px-2.5 py-1 text-xs text-ink-1 hover:bg-surface-3"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <div className={`pointer-events-none relative gap-3 px-4 py-3 ${ROW_GRID}`}>
+          {comparison ? (
+            <ComparisonStatusIcon status={comparison.status} />
+          ) : (
+            <RunStatusIcon status={run?.status ?? "queued"} />
+          )}
+
+          {/* The word drops below `lg` and the icon carries the distinction, so a
+              narrower window spends the width on model names instead. */}
+          <span className="flex items-center gap-1.5 text-[0.6875rem] text-ink-3">
+            {comparison ? <GitCompare size="0.6875rem" /> : <PlayCircle size="0.6875rem" />}
+            <span className="hidden lg:inline">{comparison ? "comparison" : "run"}</span>
+          </span>
+
+          <ShortIdCell value={comparison?.short_id ?? run?.short_id ?? ""} title={entry.id} />
+
+          {comparison ? (
+            <ComparisonSummary comparison={comparison} />
+          ) : run ? (
+            <span className="min-w-0 truncate text-sm text-ink-1">{run.model_display_name}</span>
+          ) : (
+            <span />
+          )}
+
+          <DatasetCell slug={comparison?.dataset_slug ?? run?.dataset_slug ?? ""} />
+          {comparison ? (
+            <ComparisonDurationCell comparison={comparison} />
+          ) : (
+            <DurationCell ms={run?.total_wall_clock_ms ?? 0} />
+          )}
+
+          <span className="justify-self-end text-xs whitespace-nowrap">
+            {comparison ? <VerdictCell comparison={comparison} /> : <ScoreCell run={run} />}
+          </span>
+
+          <span className="tnum justify-self-end text-xs whitespace-nowrap text-ink-3">
+            {new Date(entry.at).toLocaleString(undefined, {
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </span>
+
+          {/* Ahead of the report link rather than after it: the report is the
+              row's edge-to-edge destination, and an icon stranded to the right
+              of a full-height accent block would read as part of it. */}
+          <button
+            onClick={() => setConfirming(true)}
+            disabled={running}
+            title={
+              running
+                ? "Cancel it before deleting it"
+                : comparison
+                  ? "Delete this comparison. Both of its runs are kept."
+                  : "Delete this run permanently"
+            }
+            aria-label={`Delete ${label}`}
+            className="pointer-events-auto justify-self-end rounded-md p-1.5 text-ink-3 hover:bg-surface-3 hover:text-[var(--color-regress)] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ink-3"
+          >
+            <Trash2 size="0.875rem" />
+          </button>
+
+          {/* Straight to the self-contained file, which is what the archive is
+              most often opened to fetch. Labelled and full height rather than a
+              bare icon: it sits on top of a row-sized target that goes somewhere
+              different, so what separates the two has to be obvious before the
+              click rather than after. The negative margins cancel the row's own
+              padding, so the control reaches the row's edges instead of floating
+              short of them. */}
+          {hasReport && comparison ? (
+            <a
+              href={reportUrl(comparison.id, "html")}
+              target="_blank"
+              rel="noreferrer"
+              title="Open the self-contained HTML report in a new tab"
+              aria-label={`Open the report for ${label}`}
+              className="pointer-events-auto -my-3 -mr-4 flex items-center justify-center gap-1.5 self-stretch bg-[var(--color-accent)] text-xs font-medium text-surface-0 transition-opacity hover:opacity-90"
+            >
+              <ExternalLink size="0.8125rem" />
+              Open report
+            </a>
+          ) : (
+            <span />
+          )}
+        </div>
+      )}
+
+      {remove.error && (
+        <p className="relative px-4 pb-2 text-xs text-[var(--color-regress)]">
+          {remove.error instanceof ApiError ? remove.error.message : "Could not delete this."}
+        </p>
+      )}
     </div>
   );
 }
 
-/**
- * The short id, in its own track.
- *
- * A margin rather than a space character: the id is monospaced and what follows
- * is not, so a single word space between them collapses to something that reads
- * as one token. `shrink-0` keeps it whole when the model name truncates — the id
- * is the part that has to survive, since it is the only thing that tells two
- * otherwise identical rows apart.
- */
-function ShortId({ value }: { value: string }) {
-  return <span className="mr-2.5 shrink-0 font-mono text-[0.6875rem] text-ink-3">{value}</span>;
-}
-
 function ComparisonSummary({ comparison }: { comparison: Comparison }) {
   return (
-    <span className="flex min-w-0 items-baseline text-sm text-ink-1">
-      <ShortId value={comparison.short_id} />
-      <span className="min-w-0 truncate">
-        {comparison.baseline?.model_display_name ?? "—"}
-        <ArrowRight size="0.6875rem" className="mx-1.5 inline text-ink-3" />
-        {comparison.candidate?.model_display_name ?? "—"}
-        <span className="text-ink-3"> over {comparison.dataset_slug}</span>
-      </span>
-    </span>
-  );
-}
-
-function RunSummary({ run }: { run: Run }) {
-  return (
-    <span className="flex min-w-0 items-baseline text-sm text-ink-1">
-      <ShortId value={run.short_id} />
-      <span className="min-w-0 truncate">
-        {run.model_display_name}
-        <span className="text-ink-3"> over {run.dataset_slug}</span>
-        {run.total_wall_clock_ms > 0 && (
-          <span className="text-ink-3"> · {formatDuration(run.total_wall_clock_ms)}</span>
-        )}
-      </span>
+    <span className="min-w-0 truncate text-sm text-ink-1">
+      {comparison.baseline?.model_display_name ?? "—"}
+      <ArrowRight size="0.6875rem" className="mx-1.5 inline text-ink-3" />
+      {comparison.candidate?.model_display_name ?? "—"}
     </span>
   );
 }

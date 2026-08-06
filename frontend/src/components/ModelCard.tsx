@@ -32,7 +32,11 @@ export function ModelCard({
     >
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold text-ink-0" title={model.display_name}>
+          {/* The one thing on the card a reader is scanning for. Everything else
+              here — the qualified key, the chips, the fields — qualifies it, so
+              the name carries the largest type on the card rather than the same
+              size as the labels underneath it. */}
+          <h3 className="truncate text-base font-semibold text-ink-0" title={model.display_name}>
             {model.display_name}
           </h3>
           <p className="truncate font-mono text-[0.6875rem] text-ink-3" title={model.qualified_key}>
