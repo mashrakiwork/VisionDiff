@@ -29,7 +29,8 @@ if exist "%USERPROFILE%\.lmstudio\bin\lms.exe" (
   where lms >nul 2>&1
   if errorlevel 1 (
     echo   [ !! ] LM Studio  not found - required to run any Comparison
-    echo                   install: https://lmstudio.ai  then run 'lms bootstrap'
+    echo                   install: https://lmstudio.ai/download - the "LM Studio"
+    echo                   download, not "Bionic" - then run 'lms bootstrap'
   ) else (
     echo   [ OK ] LM Studio
   )

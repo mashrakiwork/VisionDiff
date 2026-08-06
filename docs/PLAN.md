@@ -439,7 +439,7 @@ Contents:
 | **M2** | Datasets ✅ **done** | Content-hashed registry + loader, ffmpeg normalization, 4 generated mini-datasets (460 samples), gallery + sample browser, validating import | 2 |
 | **M3** | Runner ✅ **done** | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume, full per-Run sampler | 3 |
 | **M4** | Comparison ✅ **done** | Two-Run executor under one lock, differ, paired bootstrap CI + exact McNemar, Verdict, Regression Matrix, side-by-side scorecards, Transition explorer | 2–3 |
-| **M5** | Reporting | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
+| **M5** | Reporting ✅ **done** | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
 | **M6** | Polish ✅ **done** | CI on a GPU-less runner, mermaid architecture diagram, troubleshooting + limitations sections, seeded demo data, accessibility pass, per-Sample timeout and retries, measured peak VRAM, post-unload VRAM verification | 2 |
 
 *(Units are working sessions, not calendar days.)* **M1 + M3 are the load-bearing ones** — build them properly even if M6 gets trimmed.

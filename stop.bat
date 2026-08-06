@@ -10,9 +10,9 @@ echo   ==================================================
 echo   Unloading models...
 curl -s -X POST http://127.0.0.1:8000/api/v1/models/unload-all >nul 2>&1
 
+:: Matching by window title does not work here - see the comment in stop.ps1.
 echo   Closing VisionDiff windows...
-taskkill /fi "WINDOWTITLE eq VisionDiff backend*" /t /f >nul 2>&1
-taskkill /fi "WINDOWTITLE eq VisionDiff frontend*" /t /f >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0stop.ps1"
 
-echo   Done.
+echo   ==================================================
 echo.
