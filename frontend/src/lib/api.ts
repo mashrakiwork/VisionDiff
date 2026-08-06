@@ -562,6 +562,13 @@ export interface Run {
   mean_latency_ms: number;
   mean_ttft_ms: number;
   mean_tokens_per_second: number;
+  /**
+   * Peak whole-card VRAM during inference, and the level before the model
+   * loaded. Zero means *not measured* — no NVIDIA driver — which the scorecard
+   * shows as a dash rather than as 0 GB.
+   */
+  peak_vram_bytes: number;
+  baseline_vram_bytes: number;
   total_wall_clock_ms: number;
 
   scorecard: Scorecard;
@@ -610,31 +617,38 @@ export const cancelRun = (runId: string) =>
   });
 
 /**
- * Permanently removes the Run row and every Prediction under it.
+ * Permanently removes the Run, every Prediction under it, and every Comparison
+ * built on it.
  *
- * Permitted even when comparisons use it. They keep their verdict, matrix and
- * per-sample transitions — all still true of the measurements that were taken —
- * and lose this side's raw answers; `comparisons_affected` says how many.
+ * A comparison is a statement about two runs; with one gone it can no longer
+ * show its sample explorer, re-derive its interval or export a report — so it
+ * goes too, and `comparisons_deleted` says how many. The *other* run of each is
+ * kept: that one is a measurement in its own right and can serve a later
+ * comparison.
  */
 export const deleteRun = (runId: string) =>
   request<{
     run_id: string;
     deleted: boolean;
     predictions_deleted: number;
-    comparisons_affected: number;
+    comparisons_deleted: number;
   }>(`/runs/${runId}?confirm=true`, { method: "DELETE" });
 
 /**
- * Permanently removes every finished Run no comparison is using.
+ * Permanently removes every finished Run, and every comparison built on one.
  *
- * A run still executing is left alone, and so is one some comparison uses as a
- * side — deletable individually, where the cost is shown and decided, but not
- * swept up by a control pressed casually to tidy a list.
+ * Only a run still executing is left alone. Comparisons used to be held back
+ * too, so this control could not strip a stored verdict of its evidence — a
+ * protection that stopped meaning anything once deleting a single run took its
+ * comparisons with it.
  */
 export const deleteAllRuns = () =>
-  request<{ deleted: number; kept_running: number; kept_compared: number }>("/runs?confirm=true", {
-    method: "DELETE",
-  });
+  request<{ deleted: number; comparisons_deleted: number; kept_running: number }>(
+    "/runs?confirm=true",
+    {
+      method: "DELETE",
+    },
+  );
 
 export interface RunPrediction {
   sample_id: string;
@@ -978,6 +992,33 @@ export const getHistory = (
   const suffix = query.toString() ? `?${query}` : "";
   return request<HistoryPage>(`/history${suffix}`);
 };
+
+// --- the worked example -----------------------------------------------------------
+
+export interface DemoState {
+  loaded: boolean;
+  run_count: number;
+}
+
+/**
+ * The demo archive: two runs and the comparison between them, over a real
+ * bundled dataset.
+ *
+ * Only the model *answers* are synthetic. The real scorers, differ, paired
+ * bootstrap and McNemar produce everything downstream, so what is on screen is
+ * the arithmetic that ships. Every row is named `DEMO …` and each run carries
+ * `demo: true` in its provenance, so the label survives into an exported report
+ * where no UI is left to add it.
+ */
+export const getDemoState = () => request<DemoState>("/demo");
+
+export const loadDemo = () =>
+  request<{ loaded: boolean; comparison_id: string; verdict: string }>("/demo", {
+    method: "POST",
+  });
+
+export const clearDemo = () =>
+  request<{ cleared: boolean; rows_deleted: number }>("/demo", { method: "DELETE" });
 
 // --- reports --------------------------------------------------------------------
 

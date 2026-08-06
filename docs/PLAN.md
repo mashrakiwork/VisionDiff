@@ -2,7 +2,13 @@
 
 > **Tagline:** *Compare Vision AI Models.* Local, reproducible, side-by-side regression testing for vision-language models via LM Studio.
 
-**Status:** planning · nothing committed · `2026-08-03`
+**Status:** M0–M6 built · `2026-08-06`
+
+> This document is the *plan*, kept as written so the deviations stay visible.
+> Where the build diverged, the divergence is recorded inline rather than by
+> editing the plan into agreement with the code — a plan silently rewritten to
+> match what shipped teaches nobody anything. The README describes what exists;
+> this describes what was intended and what happened to it.
 
 ---
 
@@ -111,6 +117,33 @@ flowchart TB
 ### 2.2 Frontend stack
 
 React 19 · TypeScript (strict) · Vite · **Tailwind v4 + shadcn/ui** · **TanStack Query** (server state) · **Zustand** (UI state) · **Recharts** (charts) · **framer-motion** (transitions) · `openapi-typescript` for auto-generated API types.
+
+> **Built with four of those, not eight.** React, TypeScript, Vite, Tailwind and
+> TanStack Query are in. shadcn/ui, Zustand, Recharts, framer-motion and
+> `openapi-typescript` are not, and each was dropped for a reason rather than
+> forgotten:
+>
+> *No shadcn/ui.* It is a generator that copies component source into the repo.
+> The components this app actually needs are a row, a card, a dialog and a
+> picker; vendoring a library's worth of Radix primitives to get four of them
+> would add more code to read than it saved.
+>
+> *No Zustand.* There is no UI state that outlives a component and is not already
+> in the URL. The page, tab, dataset, filter, results page and open sample all
+> live in the address bar deliberately, so a refresh returns you to the same
+> screen — a store would be a second, quieter copy of that.
+>
+> *No Recharts.* The visuals are a 2×2 matrix, a set of score bars and a
+> confidence interval. All three are CSS. A charting runtime is 100 kB to draw
+> rectangles that already line up on their own.
+>
+> *No framer-motion.* Nothing here animates that a CSS transition cannot.
+>
+> *No `openapi-typescript` yet.* The API types are hand-written and the drift
+> risk is real. What makes it tolerable is the glossary: the same words are
+> enforced across DB columns, API fields and TS types by a test, so a rename
+> cannot pass silently. Generating them is the right end state and the hand-off
+> is noted at the top of `frontend/src/lib/api.ts`.
 
 Dark-first, high-contrast, generous whitespace, monospace for model keys and metrics. No emoji-as-icon; Lucide only.
 
@@ -283,6 +316,42 @@ That statistical honesty is the point: a benchmark that cannot report *no differ
 
 **Deliberately weak entries** (so regressions are demonstrable, not hypothetical): `LLaVA-1.5-7B` (2023-era), `SmolVLM-256M`, `bakLLaVA`. The UI labels them honestly — *"2023 baseline · included to demonstrate regression"* — never as recommendations.
 
+> **Not built, and the label is now forbidden.** *"Included to demonstrate
+> regression"* is a quality claim, and the working rules for this repository
+> settled on facts only in the registry, the API and the UI: parameters, size,
+> publisher, release year, licence, measured results. Which model is worse on a
+> given Dataset is the question this tool exists to answer, so asserting it in a
+> config file both prejudges the result and goes stale.
+>
+> The underlying goal survives without the label. A regression is demonstrable
+> by *measuring* one — `Gemma 4 26B A4B QAT → Qwen3 VL 8B` over `count-mini`
+> returns `REGRESSION −0.325` on real data — and the catalog carries sixteen
+> entries across six families from four publishers precisely so two families
+> that disagree are one click apart.
+>
+> The **quantization storyline** turns out not to be buildable, and the reason is
+> external. LM Studio cannot be asked to load a *particular* quantisation.
+> Verified against the shipping build: `POST /api/v1/models/load` answers a
+> `key@variant` with `model_not_found`, rejects a separate `variant` field with
+> `unrecognized_keys`, `POST /api/v1/models/download` rejects the `@` as an
+> invalid artifact name, and `lms load key@quant` says the model does not exist.
+> Only `lms get key@quant` accepts one, for downloading. Exactly one variant per
+> key is loadable — whichever LM Studio has selected — and only its GUI changes
+> which.
+>
+> So a picker offering `Q8_0 → Q4_K_M → IQ2_XXS` would be a control that silently
+> did nothing, which is worse than its absence. What was built instead is the
+> honest half: the quantisation is *recorded* in the Fingerprint, and the
+> executor **reads back what LM Studio actually loaded and fails the Run if it is
+> not the variant that was fingerprinted**. That closes a real hole — a
+> Comparison holds the card across two Runs, and a selection changed in the GUI
+> between them would have produced a measurement filed under an identity it does
+> not have.
+>
+> `era`, `expected_vram`, `published_scores` and `notes` were dropped — the first
+> three are derivable or vary per machine, and `notes` is where opinions
+> reappear.
+
 ---
 
 ## 5. Datasets (requirements #3, #10) ✅ **built**
@@ -371,7 +440,7 @@ Contents:
 | **M3** | Runner ✅ **done** | Sequential orchestrator, SSE Run Console, all Scorers, cancel/resume, full per-Run sampler | 3 |
 | **M4** | Comparison ✅ **done** | Two-Run executor under one lock, differ, paired bootstrap CI + exact McNemar, Verdict, Regression Matrix, side-by-side scorecards, Transition explorer | 2–3 |
 | **M5** | Reporting | Self-contained HTML, JSON/CSV export, simulated cloud upload, History + cache banner | 2 |
-| **M6** | Polish | README, GIF, setup/start `.bat`, seeded demo data, accessibility, final QA | 2 |
+| **M6** | Polish ✅ **done** | CI on a GPU-less runner, mermaid architecture diagram, troubleshooting + limitations sections, seeded demo data, accessibility pass, per-Sample timeout and retries, measured peak VRAM, post-unload VRAM verification | 2 |
 
 *(Units are working sessions, not calendar days.)* **M1 + M3 are the load-bearing ones** — build them properly even if M6 gets trimmed.
 

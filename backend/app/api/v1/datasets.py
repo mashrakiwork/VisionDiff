@@ -29,7 +29,7 @@ from app.core.errors import (
 from app.core.glossary import TaskType
 from app.core.logging import get_logger
 from app.datasets import importer, maintenance
-from app.datasets.loader import sync_datasets
+from app.datasets.loader import current_dataset, sync_datasets
 from app.datasets.registry import find_package
 from app.db.models import Comparison, Dataset, Run, Sample
 from app.db.session import get_db
@@ -163,10 +163,16 @@ async def list_datasets(session: AsyncSession = Depends(get_db)) -> DatasetListO
     that needed a restart to notice would be a bug report waiting to happen.
     """
     report = await sync_datasets(session)
+    # One card per Dataset, at the version on disk. A row is never deleted —
+    # historical Runs hold a foreign key to it — so a version bump leaves the
+    # previous version in the index, and listing every row would show the same
+    # Dataset twice with only a version string between them. The superseded row
+    # stays reachable through the Runs that measured it, which is the only place
+    # it means anything.
     rows = [
         row
         for row in (await session.execute(select(Dataset).order_by(Dataset.slug))).scalars().all()
-        if row.slug not in report.missing
+        if row.is_current and row.slug not in report.missing
     ]
     usage = await _measurement_counts(session)
 
@@ -378,7 +384,7 @@ async def import_dataset(
 
 
 async def _require_dataset(session: AsyncSession, slug: str) -> Dataset:
-    row = (await session.execute(select(Dataset).where(Dataset.slug == slug))).scalar_one_or_none()
+    row = await current_dataset(session, slug)
     if row is None:
         raise DatasetNotFoundError(f"Dataset '{slug}' does not exist.")
     return row

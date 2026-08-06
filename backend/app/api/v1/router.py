@@ -7,6 +7,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     comparisons,
     datasets,
+    demo,
     filesystem,
     hardware,
     health,
@@ -32,3 +33,5 @@ api_router.include_router(comparisons.router, prefix="/v1")
 api_router.include_router(reports.router, prefix="/v1")
 # Reads across both of the above: one timeline of every Comparison and Run.
 api_router.include_router(history.router, prefix="/v1")
+# The worked example, so a machine with no GPU still has something to render.
+api_router.include_router(demo.router, prefix="/v1")

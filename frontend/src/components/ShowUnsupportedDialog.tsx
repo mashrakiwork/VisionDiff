@@ -1,4 +1,5 @@
 import { AlertTriangle, X } from "lucide-react";
+import { useDialog } from "@/lib/useDialog";
 
 /**
  * Confirmation for turning the vision filter off.
@@ -15,6 +16,8 @@ export function ShowUnsupportedDialog({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const dialog = useDialog<HTMLDivElement>(onCancel);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
@@ -23,6 +26,11 @@ export function ShowUnsupportedDialog({
       <div
         className="w-full max-w-md rounded-xl border border-surface-3 bg-surface-1 shadow-2xl"
         onClick={(event) => event.stopPropagation()}
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vd-unsupported-title"
       >
         <header className="flex items-start justify-between border-b border-surface-2 px-5 py-4">
           <div className="flex gap-3">
@@ -30,7 +38,9 @@ export function ShowUnsupportedDialog({
               size="1.1875rem"
               className="mt-0.5 shrink-0 text-[var(--color-neutral)]"
             />
-            <h2 className="text-sm font-semibold text-ink-0">Show models VisionDiff can't use?</h2>
+            <h2 id="vd-unsupported-title" className="text-sm font-semibold text-ink-0">
+              Show models VisionDiff can&apos;t use?
+            </h2>
           </div>
           <button
             onClick={onCancel}

@@ -25,6 +25,8 @@ import {
   type HistoryKind,
   type Run,
 } from "@/lib/api";
+import { DemoDataPanel } from "@/components/DemoDataPanel";
+import { invalidateMeasurements } from "@/lib/queries";
 import {
   ComparisonDurationCell,
   DatasetCell,
@@ -101,6 +103,8 @@ export function HistoryPage({
           its self-contained report.
         </p>
       </header>
+
+      <DemoDataPanel />
 
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex gap-1">
@@ -293,13 +297,9 @@ function HistoryRow({
       else await deleteRun(entry.id);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["history"] });
-      // Both working lists keep a tail of the same rows, and deleting a run
-      // changes every comparison's sides while deleting a comparison changes
-      // every run's "in N comparisons" count. Neither is worth reasoning about
-      // per case, so both are refetched either way.
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
-      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
+      // Both working lists keep a tail of the same rows, and the demo panel
+      // reads whether any demo run is left. Refreshed together, always.
+      invalidateMeasurements(queryClient);
       setConfirming(false);
     },
   });
@@ -325,7 +325,7 @@ function HistoryRow({
               : run && run.comparison_count > 0
                 ? `Delete run ${run.short_id} permanently? ${run.comparison_count} comparison${
                     run.comparison_count === 1 ? "" : "s"
-                  } will lose this side's answers.`
+                  } built on it ${run.comparison_count === 1 ? "goes" : "go"} too.`
                 : `Delete run ${run?.short_id ?? ""} permanently?`}
           </span>
           <button

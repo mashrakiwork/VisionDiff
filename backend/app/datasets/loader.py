@@ -39,6 +39,15 @@ class SyncReport:
     missing: list[str] = field(default_factory=list)
     rejected: dict[str, str] = field(default_factory=dict)
 
+    #: ``slug`` to the version currently on disk.
+    #:
+    #: A Dataset row is never deleted — historical Runs point at it — so bumping a
+    #: version leaves the old row in the index beside the new one, and a gallery
+    #: listing every row would show the same Dataset twice. This is what tells the
+    #: two apart: the version on disk is the current one, and every other row for
+    #: that slug is history that only a stored Run still refers to.
+    current: dict[str, str] = field(default_factory=dict)
+
     @property
     def total_on_disk(self) -> int:
         return len(self.added) + len(self.updated) + len(self.unchanged)
@@ -57,6 +66,7 @@ async def sync_datasets(session: AsyncSession, settings: Settings | None = None)
         outcome = await _upsert(session, package)
         {"added": added, "updated": updated, "unchanged": unchanged}[outcome].append(package.slug)
 
+    await _mark_current(session, {p.manifest.slug: p.manifest.version for p in discovery.packages})
     await session.commit()
 
     on_disk = {p.slug for p in discovery.packages}
@@ -64,6 +74,7 @@ async def sync_datasets(session: AsyncSession, settings: Settings | None = None)
     missing = sorted({slug for slug in known if slug not in on_disk})
 
     report = SyncReport(
+        current={p.manifest.slug: p.manifest.version for p in discovery.packages},
         added=added,
         updated=updated,
         unchanged=unchanged,
@@ -79,6 +90,25 @@ async def sync_datasets(session: AsyncSession, settings: Settings | None = None)
         rejected=len(discovery.rejected),
     )
     return report
+
+
+async def _mark_current(session: AsyncSession, on_disk: dict[str, str]) -> None:
+    """Flag the version of each slug that disk actually holds.
+
+    The one place that knows, so the only place that decides. Every lookup by
+    slug alone then has exactly one answer again — which stopped being true the
+    moment a bundled Dataset was widened and its version moved, leaving two rows
+    under ``ocr-mini`` and a ``MultipleResultsFound`` behind every screen that
+    resolved one.
+
+    A slug no longer on disk keeps whatever it had. Its rows are history either
+    way, and rewriting them would be pretending to know something about a
+    directory that is not there.
+    """
+    for row in (await session.execute(select(Dataset))).scalars().all():
+        if row.slug not in on_disk:
+            continue
+        row.is_current = row.version == on_disk[row.slug]
 
 
 async def _upsert(session: AsyncSession, package: DatasetPackage) -> str:
@@ -169,3 +199,19 @@ async def sync_on_startup() -> SyncReport:
     except (VisionDiffError, OSError) as exc:
         log.error("dataset_sync_failed", error=str(exc))
         return SyncReport()
+
+
+async def current_dataset(session: AsyncSession, slug: str) -> Dataset | None:
+    """The Dataset row for a slug, at the version on disk.
+
+    Every lookup by slug goes through here. Superseded rows stay in the index —
+    Runs point at them and a Report must still describe what it measured — so
+    "the dataset called X" is only well defined once the current version is
+    named, and leaving each call site to remember that is how one of them
+    forgets.
+    """
+    return (
+        await session.execute(
+            select(Dataset).where(Dataset.slug == slug, Dataset.is_current.is_(True))
+        )
+    ).scalar_one_or_none()

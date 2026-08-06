@@ -44,6 +44,7 @@ import { RunConsole } from "@/components/RunConsole";
 import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { TransitionTable } from "@/components/TransitionTable";
 import { VerdictBanner } from "@/components/VerdictBanner";
+import { invalidateMeasurements } from "@/lib/queries";
 import { formatDuration } from "@/lib/format";
 
 /**
@@ -679,9 +680,8 @@ function ComparisonRow({ comparison, onOpen }: { comparison: Comparison; onOpen:
   const remove = useMutation({
     mutationFn: () => deleteComparison(comparison.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
       // The runs survive, but their "in N comparisons" count just changed.
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
+      invalidateMeasurements(queryClient);
       setConfirming(false);
     },
   });
@@ -797,10 +797,8 @@ function ClearAllComparisons() {
   const clear = useMutation({
     mutationFn: deleteAllComparisons,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
       // Every run's "in N comparisons" count just changed.
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
-      queryClient.invalidateQueries({ queryKey: ["history"] });
+      invalidateMeasurements(queryClient);
       setConfirming(false);
     },
   });

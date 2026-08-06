@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useDialog } from "@/lib/useDialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Loader2, Trash2, X } from "lucide-react";
 import { ApiError, deleteDataset, editDataset, type Dataset } from "@/lib/api";
@@ -66,6 +67,8 @@ export function DatasetSettingsDialog({
     form.license_url !== dataset.license_url ||
     form.attribution !== dataset.attribution;
 
+  const dialog = useDialog<HTMLDivElement>(onClose);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
@@ -74,16 +77,24 @@ export function DatasetSettingsDialog({
       <div
         className="max-h-full w-full max-w-lg overflow-y-auto rounded-xl border border-surface-3 bg-surface-1 shadow-2xl"
         onClick={(event) => event.stopPropagation()}
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vd-dataset-settings-title"
       >
         <header className="flex items-start justify-between border-b border-surface-2 px-5 py-4">
           <div>
-            <h2 className="text-sm font-semibold text-ink-0">Edit imported dataset</h2>
+            <h2 id="vd-dataset-settings-title" className="text-sm font-semibold text-ink-0">
+              Edit imported dataset
+            </h2>
             <p className="mt-0.5 font-mono text-xs text-ink-2">
               {dataset.slug}@{dataset.version}
             </p>
           </div>
           <button
             onClick={onClose}
+            aria-label="Close without saving"
             className="rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-0"
           >
             <X size="1rem" />

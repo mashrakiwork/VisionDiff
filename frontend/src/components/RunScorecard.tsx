@@ -1,4 +1,4 @@
-import { Activity, Brain, Coins, Gauge, Target, Timer } from "lucide-react";
+import { Activity, Brain, Coins, Gauge, MemoryStick, Target, Timer } from "lucide-react";
 import { TASK_TYPE_LABELS, type Run, type TaskType } from "@/lib/api";
 import { formatDuration } from "@/lib/format";
 
@@ -66,6 +66,27 @@ export function RunScorecard({ run }: { run: Run }) {
           sub={run.error_count > 0 ? `${run.error_count} sample errors` : "no sample errors"}
         />
       </dl>
+
+      {/* Whole-card VRAM, sampled once per sample. Rendered only when it was
+          actually read: zero means no NVIDIA driver to ask, and an omitted tile
+          is honest where "0.0 GB" would be a measurement nobody took. The
+          model's own share is the difference from the pre-load level, which is
+          shown beneath rather than presented as the headline — NVML reports the
+          device, and nothing separates LM Studio's bytes from the desktop's. */}
+      {run.peak_vram_bytes > 0 && (
+        <dl className="grid gap-3 rounded-xl border border-surface-2 bg-surface-1 p-4 sm:grid-cols-4">
+          <Metric
+            icon={MemoryStick}
+            label="Peak VRAM"
+            value={`${(run.peak_vram_bytes / 1024 ** 3).toFixed(2)} GB`}
+            sub={
+              run.baseline_vram_bytes > 0
+                ? `${((run.peak_vram_bytes - run.baseline_vram_bytes) / 1024 ** 3).toFixed(2)} GB above idle`
+                : "whole card, during inference"
+            }
+          />
+        </dl>
+      )}
 
       {/* Cost, reported rather than capped. What a model spends to reach an
           answer is a property of the model — the point of asking two of them the

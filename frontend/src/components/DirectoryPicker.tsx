@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useDialog } from "@/lib/useDialog";
 import { useQuery } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -75,6 +76,8 @@ export function DirectoryPicker({
     if (trimmed) setPath(trimmed);
   };
 
+  const dialog = useDialog<HTMLDivElement>(onClose);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
@@ -83,12 +86,20 @@ export function DirectoryPicker({
       <div
         className="flex h-[32rem] w-full max-w-2xl flex-col rounded-xl border border-surface-3 bg-surface-1 shadow-2xl"
         onClick={(event) => event.stopPropagation()}
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vd-directory-picker-title"
       >
         <header className="space-y-2.5 border-b border-surface-2 px-5 py-4">
           <div className="flex items-start justify-between gap-3">
-            <h2 className="text-sm font-semibold text-ink-0">Choose a folder</h2>
+            <h2 id="vd-directory-picker-title" className="text-sm font-semibold text-ink-0">
+              Choose a folder
+            </h2>
             <button
               onClick={onClose}
+              aria-label="Close the folder picker"
               className="rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-0"
             >
               <X size="1rem" />

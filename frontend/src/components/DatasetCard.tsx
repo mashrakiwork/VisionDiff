@@ -26,7 +26,7 @@ export function DatasetCard({
 }) {
   return (
     <article className="group flex flex-col overflow-hidden rounded-xl border border-surface-2 bg-surface-1 transition-colors hover:border-[var(--color-accent-soft)]">
-      <button onClick={onOpen} className="block text-left">
+      <button onClick={onOpen} aria-label={`Open ${dataset.name}`} className="block text-left">
         <div className="flex h-36 items-center justify-center overflow-hidden border-b border-surface-2 bg-surface-0">
           {dataset.thumbnail ? (
             <img

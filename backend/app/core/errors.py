@@ -134,6 +134,19 @@ class PathNotBrowsableError(VisionDiffError):
     code = "path_not_browsable"
 
 
+class InferenceTimeoutError(VisionDiffError):
+    """One Sample's request did not return inside the per-Sample ceiling.
+
+    Recorded on that Prediction and scored zero, like any other inference
+    failure — the Run carries on. It exists as its own class because the ceiling
+    is a deadlock guard rather than a performance limit: without it a request
+    that never returns holds the process-wide lock, and every later Run with it.
+    """
+
+    http_status = status.HTTP_504_GATEWAY_TIMEOUT
+    code = "inference_timeout"
+
+
 class RunNotFoundError(VisionDiffError):
     http_status = status.HTTP_404_NOT_FOUND
     code = "run_not_found"

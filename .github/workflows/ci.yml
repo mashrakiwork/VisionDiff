@@ -1,0 +1,145 @@
+# The gate, run on a machine with no GPU, no LM Studio and no network access to
+# either. That constraint is the point: if the suite needed a 4080 to be green,
+# the badge would mean "Roei's desktop was on" rather than "the code is sound".
+#
+# It runs exactly the two commands the README tells a contributor
+# to run locally, in the same order, so a green badge and a clean local checkout
+# cannot disagree about what passing means.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  # So a broken pin or a yanked dependency surfaces on a quiet week rather than
+  # in the middle of the next change.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+# A push that lands while an earlier run is still going supersedes it. The old
+# result is about code nobody has any more.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: backend · ruff, mypy, pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      # Pinned to the same version pyproject requires. A runner that quietly
+      # moved to 3.13 would test something nobody runs.
+      - name: Set up Python
+        run: uv python install 3.12
+        working-directory: backend
+
+      # `--locked` fails rather than resolving: CI must test the dependency set
+      # the lockfile names, or a green badge says nothing about what ships.
+      - name: Install dependencies
+        run: uv sync --locked --all-extras --dev
+        working-directory: backend
+
+      - name: Lint
+        run: uv run ruff check app tests
+        working-directory: backend
+
+      # Formatting is mechanical, so it should never reach a review or cost a
+      # round trip. Checked, never rewritten in CI.
+      - name: Format check
+        run: uv run ruff format --check app tests
+        working-directory: backend
+
+      - name: Types
+        run: uv run mypy app
+        working-directory: backend
+
+      # No GPU, no LM Studio, no network. The LM Studio fixtures are verbatim
+      # captures from a live instance, so an upstream API change fails here
+      # loudly instead of quietly deciding nothing supports vision.
+      - name: Tests
+        run: uv run pytest -q
+        working-directory: backend
+
+  frontend:
+    name: frontend · types, lint, format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: frontend
+
+      # The same single command a contributor runs: tsc -b, oxlint, prettier.
+      - name: Check
+        run: npm run check
+        working-directory: frontend
+
+      # Types and lint pass on plenty of code that will not build. Vite's
+      # production build is the last thing between a green tick and a broken app.
+      - name: Build
+        run: npm run build
+        working-directory: frontend
+
+  datasets:
+    name: datasets · generate and verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.12
+        working-directory: backend
+
+      - name: Install dependencies
+        run: uv sync --locked --all-extras --dev
+        working-directory: backend
+
+      # The datasets are generated rather than committed, and the whole claim
+      # behind that is reproducibility: the same seed and the same Pillow
+      # produce the same content hash on any machine. Generating them on a Linux
+      # runner and loading them back through the ordinary verifier is what turns
+      # that claim into something checked. A font or locale creeping into a
+      # generator fails here.
+      - name: Generate the bundled datasets
+        run: uv run python -m app.scripts.generate_datasets
+        working-directory: backend
+
+      - name: Verify every generated dataset loads and hashes
+        run: |
+          uv run python - <<'PY'
+          from app.datasets.registry import discover
+
+          result = discover()
+          assert not result.rejected, f"rejected: {result.rejected}"
+          assert len(result.packages) == 4, f"expected 4 datasets, found {len(result.packages)}"
+          total = sum(len(p.samples) for p in result.packages)
+          assert total == 460, f"expected 460 samples, found {total}"
+          for package in result.packages:
+              print(f"{package.slug:24} {len(package.samples):>4} samples  {package.manifest.content_hash[:12]}…")
+          PY
+        working-directory: backend

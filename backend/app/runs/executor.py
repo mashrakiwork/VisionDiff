@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.errors import (
     DatasetInvalidError,
+    InferenceTimeoutError,
     ModelNotFoundError,
     ModelNotVisionCapableError,
     VisionDiffError,
@@ -60,7 +61,7 @@ from app.datasets.media import normalize_image
 from app.datasets.registry import DatasetPackage, find_package
 from app.db.base import utcnow
 from app.db.models import Dataset, Prediction, Run, Sample
-from app.hardware.probe import probe_hardware
+from app.hardware.probe import probe_hardware, used_vram_bytes
 from app.lmstudio.client import LMStudioClient
 from app.lmstudio.inference import InferenceResult, Sampler, complete_vision, image_data_uri
 from app.runs import events, orchestrator
@@ -77,6 +78,43 @@ WARMUP_PROMPT = "Reply with the single word: ready."
 #: Model was doing when it ran out of budget; not so much that a 120-Sample Run
 #: stores a novel.
 _REASONING_PREVIEW_CHARS = 600
+
+#: Ceiling on one Sample's inference, in seconds.
+#:
+#: Generous on purpose. A 26B reasoning Model working through a 4096-token budget
+#: on a busy card genuinely takes minutes, and a timeout that fired on a slow but
+#: working Model would turn a real measurement into a fabricated failure. What
+#: this catches is the other thing: a request that never returns at all, which
+#: without a ceiling hangs the Run — and the process-wide lock with it — until
+#: somebody notices.
+SAMPLE_TIMEOUT_SECONDS = 600.0
+
+#: Attempts per Sample, the first one included.
+#:
+#: Two, not five. A retry is only worth taking when the failure is plausibly
+#: transient — LM Studio still loading the vision tower, a socket dropped between
+#: requests — and a Model that refuses a Sample refuses it again, so further
+#: attempts buy nothing and cost a multiple of the Run's time. A Sample that
+#: fails both attempts is recorded as an error and scored zero; the Run carries
+#: on.
+SAMPLE_ATTEMPTS = 2
+
+#: Pause between attempts. One second, because the failures worth retrying settle
+#: in well under that and the ones that do not are not waiting-out-able.
+_RETRY_BACKOFF_SECONDS = 1.0
+
+#: How long to wait for VRAM to actually come back after an unload, and how often
+#: to look. LM Studio's unload returns before the driver has finished releasing,
+#: so a Comparison that loaded its Candidate the instant the call returned would
+#: be measuring a card that still held the Baseline.
+_UNLOAD_SETTLE_SECONDS = 15.0
+_UNLOAD_POLL_SECONDS = 0.5
+
+#: How much VRAM may still be held after an unload before it counts as *not
+#: released*. A card is never at zero — the desktop compositor alone holds a few
+#: hundred megabytes — so the check is against what was resident before the load,
+#: with this much slack.
+_UNLOAD_SLACK_BYTES = 512 * 1024**2
 
 
 #: Raised out of the Sample loop when a cancel has been requested.
@@ -287,17 +325,127 @@ async def _load(session: AsyncSession, client: LMStudioClient, run: Run) -> None
 
     # Everything else out first, so the Model under test has the card to itself.
     await client.unload_all()
+
+    # Read *after* clearing the card and before loading: this is the floor the
+    # unload check later measures against, and it is whatever the desktop and
+    # other processes hold rather than an assumed zero.
+    run.baseline_vram_bytes = used_vram_bytes() or 0
+
     await client.load_model(run.model_key, context_length=run.context_length)
     orchestrator.mark_resident(run.model_key)
+
+    await _verify_variant(client, run)
 
     events.publish(run.id, "loaded", message=f"{run.model_key} is resident.")
 
 
+async def _verify_variant(client: LMStudioClient, run: Run) -> None:
+    """Check that the quantisation now resident is the one that was fingerprinted.
+
+    LM Studio's API cannot be asked to load a *particular* quantisation. Verified
+    against the shipping build: ``POST /api/v1/models/load`` answers a
+    ``key@variant`` with ``model_not_found``, rejects a separate ``variant``
+    field outright, and ``lms load key@quant`` says the model does not exist.
+    One variant per key is loadable at a time — whichever LM Studio has selected
+    — and only its GUI can change which.
+
+    So a Run states its quantisation rather than choosing it, and that leaves a
+    gap worth closing. ``model_variant`` is fingerprinted at preflight from
+    whatever was selected then; if the selection changes before or between
+    loads — a Comparison holds the card across two Runs, and a person can click
+    in LM Studio while it works — the Model measured is not the Model the
+    Fingerprint names. The result would be filed under an identity it does not
+    have, and nothing on screen would say so.
+
+    That is precisely the failure the Fingerprint exists to prevent, and it is
+    the same shape as the sampler defaults that were once left unsent: a value
+    assumed constant, actually per-installation, never reported back. So it is
+    read back and checked, and a mismatch fails the Run instead of quietly
+    mislabelling it.
+    """
+    expected = run.model_variant
+    if not expected:
+        # Nothing was recorded to check against, which is the case for a catalog
+        # surface that does not report variants at all. Silence beats a check
+        # that always passes.
+        return
+
+    record = await client.get_model(run.model_key)
+    actual = record.variant if record else ""
+    if not actual or actual == expected:
+        return
+
+    raise VisionDiffError(
+        f"LM Studio loaded '{run.model_key}@{actual}', but this run was fingerprinted "
+        f"against '{run.model_key}@{expected}'.",
+        remedy=(
+            "The selected quantisation changed after the run was queued. Set it back in "
+            "LM Studio — My Models, then the quantisation dropdown — or start a new run, "
+            "which will fingerprint whichever variant is selected now."
+        ),
+    )
+
+
 async def _unload(session: AsyncSession, client: LMStudioClient, run: Run) -> None:
+    """Release the card, then check that it actually came back.
+
+    LM Studio's unload returns before the driver has finished freeing, so a
+    Comparison that loaded its Candidate the moment this returned would be
+    measuring a card still holding the Baseline — partial CPU offload, and every
+    latency figure becomes a statement about memory pressure. Polling until the
+    memory drops is what makes "only one model is ever resident" true rather than
+    merely intended.
+
+    A card that never comes back is reported, not raised. The Samples are already
+    measured and the Run's own numbers are unaffected; what is at risk is the
+    *next* Run, and the honest thing is to say so on this one rather than to
+    discard a completed measurement.
+    """
     await _set_status(session, run, RunStatus.UNLOADING)
     events.publish(run.id, "unloading", message="Releasing VRAM…")
     await client.unload_model(run.model_key)
     orchestrator.mark_unloaded(run.model_key)
+
+    await _verify_vram_released(run)
+
+
+async def _verify_vram_released(run: Run) -> None:
+    """Poll NVML until VRAM returns to its pre-load level, or give up saying so."""
+    # `or 0` rather than trusting the column default: SQLAlchemy applies defaults
+    # on flush, so the attribute is None on a Run that has not been inserted yet,
+    # and NULL on any row written before this column existed.
+    baseline = run.baseline_vram_bytes or 0
+    floor = baseline + _UNLOAD_SLACK_BYTES
+    deadline = asyncio.get_running_loop().time() + _UNLOAD_SETTLE_SECONDS
+
+    while True:
+        used = used_vram_bytes()
+        if used is None:
+            # No NVML: nothing to verify against, and saying nothing is better
+            # than implying a check that did not happen.
+            return
+        if used <= floor:
+            events.publish(
+                run.id,
+                "vram_released",
+                used_mb=round(used / 1024**2),
+                message="VRAM released.",
+            )
+            return
+        if asyncio.get_running_loop().time() >= deadline:
+            held_mb = round((used - baseline) / 1024**2)
+            log.warning("vram_not_released", run_id=run.id, still_held_mb=held_mb)
+            events.publish(
+                run.id,
+                "vram_not_released",
+                still_held_mb=held_mb,
+                message=(
+                    f"{held_mb} MB still held {_UNLOAD_SETTLE_SECONDS:.0f}s after unloading. "
+                    "The next model may be forced to offload to CPU."
+                ),
+            )
+            return
+        await asyncio.sleep(_UNLOAD_POLL_SECONDS)
 
 
 async def _warm_up(
@@ -358,6 +506,14 @@ async def _infer_all(
             raise RunCancelledError
 
         prediction = await _infer_one(client, run, sample, prepared.package, settings)
+
+        # Sampled per Sample rather than once at the end: VRAM peaks while a
+        # request is in flight — the KV cache grows with the conversation and the
+        # vision tower allocates per image — and a reading taken after the last
+        # answer would miss all of it. One NVML call, microseconds.
+        if (used := used_vram_bytes()) is not None:
+            run.peak_vram_bytes = max(run.peak_vram_bytes or 0, used)
+
         session.add(prediction)
         # Committed per Sample so the console and a mid-Run refresh see real
         # progress, and so a crash keeps the answers already paid for.
@@ -399,13 +555,7 @@ async def _infer_one(
 
     try:
         uris = await _image_uris(package, sample, settings)
-        result = await complete_vision(
-            client,
-            model_key=run.model_key,
-            prompt=sample.prompt,
-            image_uris=uris,
-            sampler=_sampler_for(run),
-        )
+        result = await _complete_with_retries(client, run, sample, uris)
     except VisionDiffError as exc:
         # Recorded and scored zero. Losing one Sample is survivable; discarding a
         # Run that is ninety Samples in is not.
@@ -445,6 +595,84 @@ async def _infer_one(
         "reasoning_preview": result.reasoning_text[:_REASONING_PREVIEW_CHARS],
     }
     return prediction
+
+
+async def _complete_with_retries(
+    client: LMStudioClient,
+    run: Run,
+    sample: Sample,
+    uris: list[str],
+) -> InferenceResult:
+    """One Sample's inference, bounded in both time and attempts.
+
+    **The timeout is a deadlock guard, not a performance limit.** It is set high
+    enough that a slow-but-working Model is never cut off, because a timeout that
+    fired on a reasoning Model grinding through its budget would turn a real
+    measurement into a fabricated failure — the worst possible outcome for a tool
+    whose argument is that its numbers are real. What it catches is a request
+    that never returns at all, which without it holds the process-wide lock
+    indefinitely and takes every later Run with it.
+
+    **Retries are for transient failures only, and there is exactly one.** A
+    dropped socket or a vision tower still initialising is worth a second look; a
+    Model that refuses a Sample refuses it again, and further attempts would
+    multiply the Run's cost for nothing. A timeout is *not* retried at all — the
+    Sample has already had ten minutes, and spending ten more is how one bad
+    Sample eats an afternoon.
+
+    Whatever finally fails is raised as a ``VisionDiffError`` and the caller
+    records it on the Prediction, so the Run continues either way.
+    """
+    last: VisionDiffError | None = None
+
+    for attempt in range(1, SAMPLE_ATTEMPTS + 1):
+        try:
+            return await asyncio.wait_for(
+                complete_vision(
+                    client,
+                    model_key=run.model_key,
+                    prompt=sample.prompt,
+                    image_uris=uris,
+                    sampler=_sampler_for(run),
+                ),
+                timeout=SAMPLE_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            log.warning(
+                "sample_timed_out",
+                run_id=run.id,
+                sample_id=sample.external_id,
+                seconds=SAMPLE_TIMEOUT_SECONDS,
+            )
+            raise InferenceTimeoutError(
+                f"No response after {SAMPLE_TIMEOUT_SECONDS:.0f}s.",
+                remedy=(
+                    "The model may be stuck. Lower max_tokens, or check LM Studio's "
+                    "own log for this request."
+                ),
+            ) from exc
+        except VisionDiffError as exc:
+            last = exc
+            if attempt == SAMPLE_ATTEMPTS:
+                break
+            log.info(
+                "sample_retrying",
+                run_id=run.id,
+                sample_id=sample.external_id,
+                attempt=attempt,
+                error=exc.message,
+            )
+            events.publish(
+                run.id,
+                "sample_retry",
+                sample_id=sample.external_id,
+                attempt=attempt,
+                message=f"{exc.message} Retrying once.",
+            )
+            await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
+
+    assert last is not None
+    raise last
 
 
 def _apply_telemetry(prediction: Prediction, result: InferenceResult) -> None:

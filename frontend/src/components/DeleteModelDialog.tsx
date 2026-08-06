@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDialog } from "@/lib/useDialog";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import { ApiError, deleteModel, getDeletionPlan, type Model } from "@/lib/api";
 
@@ -32,6 +33,8 @@ export function DeleteModelDialog({ model, onClose }: { model: Model; onClose: (
     },
   });
 
+  const dialog = useDialog<HTMLDivElement>(onClose);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
@@ -40,17 +43,25 @@ export function DeleteModelDialog({ model, onClose }: { model: Model; onClose: (
       <div
         className="w-full max-w-lg rounded-xl border border-surface-3 bg-surface-1 shadow-2xl"
         onClick={(event) => event.stopPropagation()}
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="vd-delete-model-title"
       >
         <header className="flex items-start justify-between border-b border-surface-2 px-5 py-4">
           <div className="flex gap-3">
             <AlertTriangle size="1.25rem" className="mt-0.5 shrink-0 text-[var(--color-regress)]" />
             <div>
-              <h2 className="text-sm font-semibold text-ink-0">Delete model from disk</h2>
+              <h2 id="vd-delete-model-title" className="text-sm font-semibold text-ink-0">
+                Delete model from disk
+              </h2>
               <p className="mt-0.5 font-mono text-xs text-ink-2">{model.qualified_key}</p>
             </div>
           </div>
           <button
             onClick={onClose}
+            aria-label="Cancel the deletion"
             className="rounded p-1 text-ink-3 hover:bg-surface-2 hover:text-ink-0"
           >
             <X size="1rem" />

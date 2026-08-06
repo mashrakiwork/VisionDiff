@@ -66,6 +66,16 @@ class Dataset(UuidPkMixin, TimestampMixin, Base):
     is_builtin: Mapped[bool] = mapped_column(default=True)
     thumbnail_path: Mapped[str] = mapped_column(String(512), default="")
 
+    #: Whether this is the version of the slug currently on disk.
+    #:
+    #: A Dataset row is never deleted, because Runs hold a foreign key to it and
+    #: a Report must still describe what it measured. So bumping a version leaves
+    #: the previous one in the index, and a lookup by slug alone stops having one
+    #: answer — which is exactly how ``ocr-mini`` going to 2.0.0 broke every such
+    #: lookup at once. Maintained by :func:`app.datasets.loader.sync_datasets`,
+    #: which is the only thing that knows what disk holds.
+    is_current: Mapped[bool] = mapped_column(default=True, index=True)
+
     samples: Mapped[list[Sample]] = relationship(
         back_populates="dataset", cascade="all, delete-orphan", lazy="selectin"
     )
@@ -193,7 +203,19 @@ class Run(UuidPkMixin, TimestampMixin, Base):
     mean_latency_ms: Mapped[float] = mapped_column(Float, default=0.0)
     mean_ttft_ms: Mapped[float] = mapped_column(Float, default=0.0)
     mean_tokens_per_second: Mapped[float] = mapped_column(Float, default=0.0)
+
+    #: Highest VRAM in use on the primary GPU, sampled once per Sample.
+    #:
+    #: Whole-card usage, not this Model's own allocation — NVML reports the
+    #: device, and nothing distinguishes LM Studio's bytes from the desktop
+    #: compositor's. Read against ``baseline_vram_bytes`` for the Model's share.
+    #: Zero means *not measured*: no NVIDIA driver, or a Run recorded before this
+    #: was sampled at all.
     peak_vram_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    #: VRAM in use immediately before the Model was loaded, with the card already
+    #: cleared. The floor the peak is meaningful against, and what the post-unload
+    #: check compares back to.
+    baseline_vram_bytes: Mapped[int] = mapped_column(Integer, default=0)
 
     #: Hardware and software provenance captured at execution time.
     environment: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

@@ -171,6 +171,36 @@ def _try(fn: Any) -> int | None:
         return None
 
 
+def used_vram_bytes() -> int | None:
+    """VRAM in use on the primary GPU, right now. ``None`` when NVML cannot say.
+
+    A single NVML call rather than a full :func:`probe_hardware`, because this is
+    sampled once per Sample during a Run: the full probe also shells out for a CPU
+    name and stats the disk, which is several milliseconds of work per Sample for
+    fields that cannot change mid-Run.
+
+    ``None`` is a real answer and is not the same as zero. A machine with no
+    NVIDIA driver has no peak VRAM to report, and recording ``0`` there would put
+    a number in a Report that nobody measured.
+    """
+    pynvml = _nvml()
+    if pynvml is None:
+        return None
+
+    try:
+        count = pynvml.nvmlDeviceGetCount()
+        if not count:
+            return None
+        # Device 0 rather than the largest card: this is sampled in a hot loop and
+        # the Run is on whichever card LM Studio chose, which NVML does not tell
+        # us. On a single-GPU machine — the case this is built for — they agree.
+        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+        return int(pynvml.nvmlDeviceGetMemoryInfo(handle).used)
+    except Exception as exc:  # noqa: BLE001 - telemetry must never fail a Run.
+        log.debug("nvml_used_vram_failed", error=str(exc))
+        return None
+
+
 # --- CPU ---------------------------------------------------------------------
 
 

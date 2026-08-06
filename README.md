@@ -52,7 +52,7 @@ LM Studio's catalog is not enumerable — there is no API for it, and `lms get` 
 | **M3** | Run orchestrator, SSE console, scorers | ✅ done |
 | **M4** | Comparison, Verdict, Regression Matrix | ✅ done |
 | **M5** | Reports, History, simulated cloud upload, cache banner | ✅ done |
-| **M6** | Polish, CI, documentation | planned |
+| **M6** | Polish, CI, documentation | ✅ done |
 
 Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors — including AI assistants — in [`CLAUDE.md`](CLAUDE.md).
 
@@ -69,7 +69,7 @@ Full design in [`docs/PLAN.md`](docs/PLAN.md). Working rules for contributors �
 - **Runs** — pick a vision Model and a Dataset, press Run, and watch it work. The console streams over SSE: a phase stepper, a live pass/fail tally, and one line per Sample with the Model's actual answer and its latency. Cancelling stops at the next Sample and always unloads.
 - **Run conditions** — temperature, seed, token budget, context, the whole sampler and the reasoning effort, all set per run, all fingerprinted, all shown in the report's provenance. See *Architecture* below for why every one of them is sent explicitly and why the repetition penalty defaults on.
 - **Scorecard and sample explorer** — mean Score with its denominator, latency, time to first token, decode rate, and breakdowns by Task Type and by difficulty band. A run where the model was cut off before answering says so at the top, because that score is not a measurement.
-- **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes and its Predictions cascade with it. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Comparisons delete the same way, individually or with a "clear all" that mirrors the Runs list's — except that clearing Comparisons has nothing to hold back, because nothing depends on a Comparison and nothing it removes is a measurement. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
+- **Real deletion** — a run can be deleted from the list or its own page, and it is a real `DELETE`: the row goes, its Predictions cascade with it, and so does every Comparison built on it — a Comparison with one side missing cannot show its samples or export a report. Each of those Comparisons' *other* run is kept. Nothing is hidden behind a flag. The Dataset it measured is left alone, and a run still executing must be cancelled first. Comparisons delete the same way, individually or with a "clear all" — and clearing Comparisons has nothing to take with it, because nothing depends on a Comparison and nothing it removes is a measurement. Below it, every Sample in evaluation order — filterable to passes or failures — each expanding to show the image, the Ground Truth, the raw output and *what the Scorer parsed out of it*, because the first question about a wrong answer is always whether the Model was wrong or the parser was.
 - **Comparisons** — pick a Baseline and a Candidate and they run back to back over the same Dataset, on a card neither has to share. Either side can instead be a Run you already have, in which case it is not re-measured; with both reused, no GPU is touched and the Verdict is immediate. Runs are picked by a short id shown on every Run row and carried into the Report, because four re-runs of one Model over one Dataset in an afternoon are otherwise identical in a dropdown. The result is a **Verdict** with a confidence interval, a **Regression Matrix** whose cells are clickable filters, both scorecards side by side with the difference in its own column, and every Sample with both answers against the same Ground Truth. Choosing the same Model on both sides is allowed and explained rather than blocked: it is the only way to measure a Model's own run-to-run variance, and a Verdict resting on a delta smaller than that is not a finding.
 
 - **History** — every Comparison and every Run in one timeline, newest first, searchable by model, dataset, verdict or a Run's short id, and filterable to either kind. It is the *only* screen that browses: the Runs and Compare pages keep a five-row tail and hand off to it, because two lists over the same rows is how they end up disagreeing about what exists. Opening something from here returns to here — with the filter and the search still applied — rather than dumping you on the tab that owns it. The filter, the search and the page all live in the address bar, so a filtered archive is linkable. A row opens what it is about — Compare for a Comparison, Runs for a Run — and a finished Comparison additionally carries **Open report** at its end, going straight to the self-contained file that is what the archive is most often opened to fetch. Every row also deletes, exactly as it does on the list it came from and with the same inline confirmation naming what it costs: this is the only screen that browses everything, so it is where you find the thing you want gone, and sending you to another tab to remove what you are already looking at is worse than the accident that withholding the control was meant to prevent. The safeguard is the confirmation, not the absence of the button.
@@ -194,13 +194,18 @@ Model. Both directions are a kind of unfairness, so VisionDiff records what each
 side actually got and names the differing parameters on the Verdict rather than
 choosing for you.
 
-**Nothing deletes a measurement implicitly.** Deleting a Comparison removes the
-Verdict and its Transitions and *keeps* both Runs — a conclusion is cheap to
-recompute, and the Runs may already be serving other Comparisons. Deleting a Run
-is allowed and tells you first how many Comparisons it affects: those keep their
-Verdict and Regression Matrix, which stay true of the measurements that were
-taken, and lose that side's raw answers. "Clear all runs" skips any Run a
-Comparison is using, since that control is pressed casually.
+**Deletion runs one way: conclusions are disposable, evidence is not.** A Run is
+a measurement that cost GPU time; a Comparison is a statement *about* two of
+them, cheap to recompute and worth nothing without both.
+
+So deleting a Comparison **keeps both Runs** — they may already be serving other
+Comparisons — while deleting a Run **takes every Comparison built on it** and
+keeps each one's other side. That direction is the whole rule. A Comparison
+missing a side cannot show its Sample Explorer, re-derive its interval or export
+a Report, which is everything anyone opens one for; keeping just the Verdict, as
+this used to, left rows that looked like findings and behaved like stubs. The
+confirmation says how many will go before anything happens, and "clear all runs"
+follows the same rule rather than holding back the Runs a Comparison uses.
 
 ---
 
@@ -337,7 +342,11 @@ Generating rather than redistributing a subset of DocVQA or ChartQA is a deliber
 
 The honest trade-off: synthetic documents are cleaner than photographed ones, so absolute scores here run higher than on a real-world benchmark. VisionDiff measures the *difference* between two models on identical inputs, and that is what these datasets are built to expose. Each one also mixes three difficulty bands — grain, rotation, uneven exposure, missing axis labels, more distractors — so a comparison can be broken down by how hard the sample was.
 
-Measured, now that runs work: Qwen3-VL-2B scores **1.000 on `ocr-mini`** — 120 of 120, including every hard-band sample. That dataset is therefore saturated and cannot discriminate between any two modern models; its strings are short and cleanly rendered, and the difficulty bands do not bite. The same model scores 0.525 on `chart-read-mini` and 0.250 on `count-mini`, both of which do separate. Widening `ocr-mini` — longer strings, denser layouts, harsher degradation — is queued for M6, and until then it is the wrong dataset to draw a conclusion from.
+**`ocr-mini` was widened to 2.0.0, because 1.0.0 could not do its job.** Qwen3-VL-2B scored 1.000 on it — 120 of 120, every hard-band sample included — so it could not tell any two modern models apart, which is the one thing a comparison dataset has to do. Its strings were short single lines, cleanly rendered, and the difficulty bands did not bite.
+
+2.0.0 adds two kinds the old set had none of: **three-line delivery labels** and **two-line batch stamps** carrying a sixteen-character unbroken run of confusable alphanumerics. Both render small and dense, because reading eight large characters and reading three cramped lines are different tasks and only the first was being asked. Grain, rotation, blur and uneven exposure are all heavier at every band. A third of the samples are now multi-line, and ground truth runs to 42 characters where it used to stop at 13.
+
+The version moved rather than the content changing underneath the slug: runs recorded against 1.0.0 measured a different dataset and keep saying so, and the gallery shows one card per dataset at the version on disk. Re-run anything you want to compare against the new set — a 1.0.0 score and a 2.0.0 score are not comparable, which is exactly what the content hash is for.
 
 On `count-mini`, Gemma 4 26B A4B at `reasoning_effort: none` scores **0.533** against Qwen3-VL-2B's 0.250, and the difficulty bands bite the way they were built to — 0.65 easy, 0.55 medium, 0.40 hard. It answers in two tokens a sample and finishes the whole 120-sample dataset in 81 seconds. With reasoning left on, the same model spends hundreds to thousands of tokens per sample thinking, which is a real and enormous cost difference on the same hardware and the same images. Whether the thinking buys accuracy is per-sample and genuinely mixed, which is why it is a setting rather than a default.
 
@@ -407,6 +416,18 @@ stop.bat
 
 Unloads any resident model — freeing GPU memory — and closes both servers.
 
+### Looking around without a GPU
+
+A reviewer should not have to download eight gigabytes of weights to see what a Verdict looks like. **Load demo data** on the History page writes two runs and the comparison between them over `count-mini`, and the same button removes it again. It is in the app rather than only in a terminal because a script somebody has to find in a repository is a script most people never run.
+
+The command-line equivalent, for a machine being prepared before anything is launched:
+
+```bash
+cd backend && uv run python -m app.scripts.seed_demo
+```
+
+**Only the model answers are synthetic.** They are drawn per sample from a fixed seed against the real ground truth; everything after that is the production code — the real scorers score them, the real differ pairs them, the real paired bootstrap and exact McNemar produce the interval and the verdict. So the arithmetic on screen is the arithmetic that ships. What it is arithmetic *about* is invented, and every row says so: both models are named `DEMO …`, which is what the run list, the scorecard and every exported report display, and each run's provenance carries `demo: true` so the label survives export. Remove it with `--clear`, which is keyed to the `demo/` model prefix and cannot touch a real measurement.
+
 ---
 
 ## Vocabulary
@@ -436,6 +457,47 @@ VisionDiff uses one set of terms everywhere: database columns, API fields, TypeS
 ---
 
 ## Architecture
+
+```mermaid
+flowchart LR
+    subgraph FE["Frontend · React 19 · TypeScript · Vite"]
+        MODELS[Models]
+        DATA[Datasets]
+        RUNS[Runs · SSE console]
+        CMP[Compare · Verdict]
+        HIST[History]
+    end
+
+    subgraph BE["Backend · FastAPI · Python 3.12"]
+        API[REST + SSE]
+        ORCH["Orchestrator<br/><b>one process-wide lock</b>"]
+        EXEC[Run executor]
+        LMS[LM Studio client<br/>v1 → v0 → CLI]
+        HW[NVML probe · Fit Estimator]
+        DS[Dataset registry<br/>content hash verified]
+        SC[Scorers · one per Task Type]
+        DIFF[Differ · bootstrap CI · McNemar]
+        RPT[Report builder]
+    end
+
+    subgraph LOCAL["This machine"]
+        LMSTUDIO[("LM Studio :1234")]
+        GPU[("CUDA GPU")]
+        FFM[ffmpeg]
+        DB[("SQLite")]
+        FS[("data/datasets/<br/>artifacts/")]
+    end
+
+    FE <--> API
+    API --> ORCH --> EXEC
+    EXEC --> LMS --> LMSTUDIO --> GPU
+    EXEC --> DS --> FFM
+    EXEC --> SC --> DIFF --> RPT --> FS
+    HW --> GPU
+    API --> HW
+    BE --> DB
+    DS --> FS
+```
 
 ```
 frontend/          React 19 · TypeScript · Vite · Tailwind v4 · TanStack Query
@@ -568,6 +630,14 @@ cd backend && uv run ruff check app tests && uv run ruff format --check app test
 cd frontend && npm run check
 ```
 
+**The database migrates itself at startup.** Alembic, driven from `app/db/migrate.py`, so a `git pull` never needs a migration command — a local tool that demanded one would mostly produce confused bug reports. A database from before Alembic existed is *stamped* rather than migrated, because its schema already matches the initial revision and running that revision against it would try to create tables it already has. A test compares the migrated schema against the SQLAlchemy models, so a column added without a revision fails CI rather than one user's next start:
+
+```bash
+cd backend && uv run alembic revision --autogenerate -m "what changed"
+```
+
+**CI runs the same two commands on a GPU-less runner**, plus a production build and a job that regenerates all four datasets on Linux and checks they still load and hash. That last one is what turns "generated from a fixed seed, therefore reproducible" from a claim into something checked: a system font or a locale creeping into a generator fails there.
+
 The test suite runs without LM Studio, without a GPU and without network access. The LM Studio fixtures are verbatim captures from a live instance, so a breaking API change fails the build loudly instead of quietly deciding nothing supports vision. The subprocess layer is exercised for real — using the Python interpreter rather than `lms` — because mocking above it once let a completely broken implementation pass the entire suite.
 
 The report tests assert two properties rather than markup: that the HTML fetches nothing, and that model output containing `</script><img onerror=…>` arrives escaped. Neither is visible by looking at the rendered page, and both are the difference between an artefact and a liability.
@@ -586,6 +656,56 @@ Deleting a model removes real files, and it is the only operation in the app tha
 4. The API requires `?confirm=true`, and the UI shows the exact path and byte count first.
 
 A model reported as a bare file directly in a models root has that root as its parent — resolving "its repo" naively would target `~/.lmstudio/models` itself. That case is pinned by a test.
+
+Deleting an **imported dataset** is the only other operation that removes files, and it is guarded the same way — see *Editing an import*.
+
+---
+
+## Troubleshooting
+
+**"LM Studio is unavailable."** The backend tries `lms server start` and retries with backoff before saying this, so it usually means LM Studio is not installed rather than not running. Install it, then run `lms bootstrap` once to put the CLI on your `PATH`. Confirm with `curl http://127.0.0.1:1234/api/v1/models`.
+
+**The catalog says `degraded`.** The v1 REST API did not answer and the client fell back down its ladder — v0, then the `lms` CLI. Every model record carries the surface that produced it, so this is visible rather than silent. A degraded catalog reports less: v0 has no reasoning capabilities and the CLI has no context lengths.
+
+**A model I have on disk is not offered for a run.** Only vision-capable models are eligible, enforced in the backend so no UI path can bypass it. The Models page hides text-only models behind a filter that defaults to on — turn it off and the model will be there, marked *Text only*, with the reason it cannot be compared.
+
+**A run fails in preflight with a dataset error.** The dataset on disk no longer hashes to what the database recorded. Open the Datasets page, which re-syncs on load, and start the run again. If the directory was edited by hand, regenerate it: `cd backend && uv run python -m app.scripts.generate_datasets --force`.
+
+**"ffmpeg is required."** Images are normalised once by ffmpeg so both models receive byte-identical bytes; without it there is no fair comparison to run. `winget install Gyan.FFmpeg`, or point `VD_FFMPEG_PATH` at a binary you already have.
+
+**Every sample scores zero and the scorecard says samples were truncated.** The model spent its whole token budget thinking and never reached an answer. That is a real property of reasoning models, not a bug — raise `Max tokens`, or set `Reasoning effort` to `none`, and re-run. The scorecard says so at the top rather than letting the mean stand unexplained.
+
+**A run is stuck at "loading model".** Loading a 26B model takes far longer than answering any one sample, so the console names the phase instead of showing a count. If it genuinely hangs, each sample has a ten-minute ceiling and Cancel always unloads.
+
+**The next run is slow for no reason.** Check whether the previous run published `vram_not_released`. LM Studio's unload occasionally returns before the driver frees, and a card still holding the last model forces the next one to offload to CPU. Unload all from the Models page.
+
+**A comparison refuses to start: "another comparison holds the runner".** Deliberate. Two models sharing a GPU contend for VRAM and turn every latency figure into a statement about scheduling. Open its console from the banner, or cancel it.
+
+**The port is already in use.** The backend takes `:8000` and the frontend `:5173`. `stop.bat` closes both and unloads any resident model.
+
+---
+
+## Limitations
+
+Stated here rather than discovered, because a benchmark that hides what it cannot do is the thing this project exists to argue against.
+
+**Synthetic datasets are cleaner than photographs.** All four bundled datasets are generated, so absolute scores run higher here than on a real-world benchmark. VisionDiff measures the *difference* between two models on identical inputs, which is unaffected — but do not quote an `ocr-mini` score as though it were DocVQA.
+
+**A quantisation cannot be chosen for a run.** This is LM Studio's constraint, not a missing feature, and it is worth stating precisely because the obvious comparison — the same weights at Q8_0 against Q4_K_M — is the one it blocks. Verified against the shipping build: `POST /api/v1/models/load` answers a `key@variant` with `model_not_found`, rejects a separate `variant` field, `POST /api/v1/models/download` rejects the `@` as an invalid artifact name, and `lms load key@quant` says the model does not exist. Only `lms get key@quant` accepts one. So exactly one variant per key is loadable — whichever LM Studio has selected — and only its own GUI changes which. VisionDiff therefore *records* the quantisation rather than choosing it, and **refuses a run whose loaded variant is not the one it fingerprinted**, so a selection changed mid-comparison fails loudly instead of mislabelling a measurement.
+
+**Two task types ship without data.** `doc_vqa` and `vqa_mcq` are supported end to end by the schema, the importer and the scorer registry, but no bundled dataset exercises them. Import your own.
+
+**There is no judge model, and two metrics are weaker for it.** `vqa_open` falls back to token F1 and `caption` to n-gram F1. A third model whose behaviour drifts would undercut the claim that a verdict is reproducible from stored data alone.
+
+**Temperature 0 is not determinism.** Measured, not assumed: the identical request sent twice to Gemma 4 26B A4B produced no answer at all the first time and the correct one the second. A fingerprint identifies an experiment's *conditions*, never promises its result. Read the confidence interval, and measure a model's own run-to-run variance before trusting a small delta.
+
+**Peak VRAM is whole-card, not per-model.** NVML reports the device; nothing separates LM Studio's bytes from the desktop compositor's. The scorecard shows the pre-load level alongside so the model's share can be read as a difference, and the tile is omitted entirely where there is no NVIDIA driver to ask.
+
+**One GPU, one model, sequentially.** No multi-GPU scheduling, no concurrent runs, no tournaments across more than two models. All three are deliberate: the moment two models share a card, latency stops measuring the model.
+
+**Cloud upload is simulated.** It writes to `artifacts/cloud/` and is labelled `SIMULATED` everywhere it appears. The key, ETag and presigned-URL expiry are computed the way S3 computes them, so a real `boto3` backend is an adapter swap — but nothing leaves this machine.
+
+**Windows-first.** `setup.bat`, `start.bat` and `stop.bat` are Windows scripts. The backend and frontend are platform-neutral and the test suite runs on Linux in CI; the convenience scripts have no macOS or Linux equivalent.
 
 ---
 

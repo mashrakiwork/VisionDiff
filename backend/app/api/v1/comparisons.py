@@ -469,7 +469,11 @@ async def _resolve_dataset(
             remedy="Pick a dataset, or reuse a finished run — which carries its own.",
         )
     dataset = (
-        await session.execute(select(Dataset).where(Dataset.slug == request.dataset_slug))
+        await session.execute(
+            select(Dataset).where(
+                Dataset.slug == request.dataset_slug, Dataset.is_current.is_(True)
+            )
+        )
     ).scalar_one_or_none()
     if dataset is None:
         raise DatasetNotFoundError(f"Dataset '{request.dataset_slug}' does not exist.")

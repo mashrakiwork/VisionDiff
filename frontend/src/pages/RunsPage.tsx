@@ -35,6 +35,7 @@ import { SeeAllInHistory } from "@/components/SeeAllInHistory";
 import { RunConsole } from "@/components/RunConsole";
 import { RunParametersPanel } from "@/components/RunParametersPanel";
 import { RunScorecard } from "@/components/RunScorecard";
+import { invalidateMeasurements } from "@/lib/queries";
 
 /**
  * Start a Run, watch it, read its Scorecard.
@@ -307,7 +308,7 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
   const remove = useMutation({
     mutationFn: () => deleteRun(run.id),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
+      invalidateMeasurements(queryClient);
       setConfirming(false);
     },
   });
@@ -339,7 +340,9 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
             {run.comparison_count > 0
               ? `Delete ${run.short_id} permanently? ${run.comparison_count} comparison${
                   run.comparison_count === 1 ? "" : "s"
-                } will lose this side's answers.`
+                } built on it ${run.comparison_count === 1 ? "goes" : "go"} too. The other side of ${
+                  run.comparison_count === 1 ? "it" : "each"
+                } is kept.`
               : `Delete ${run.short_id} permanently?`}
           </span>
           <button
@@ -386,7 +389,7 @@ function RunRow({ run, onOpen }: { run: Run; onOpen: () => void }) {
             {run.comparison_count > 0 && (
               <span
                 className="rounded bg-surface-2 px-1.5 py-0.5 text-[0.625rem] whitespace-nowrap text-ink-3"
-                title={`Used as a side of ${run.comparison_count} comparison${run.comparison_count === 1 ? "" : "s"}. Deleting this run leaves each of them with its verdict and regression matrix — still true of what was measured — but without this side's raw answers.`}
+                title={`Used as a side of ${run.comparison_count} comparison${run.comparison_count === 1 ? "" : "s"}. Deleting this run deletes ${run.comparison_count === 1 ? "it" : "them"} as well — a comparison cannot show its samples or export a report with one side gone. The other run of ${run.comparison_count === 1 ? "it" : "each"} is kept.`}
               >
                 {run.comparison_count} comparison{run.comparison_count === 1 ? "" : "s"}
               </span>
@@ -454,7 +457,7 @@ function ClearAllRuns() {
   const clear = useMutation({
     mutationFn: deleteAllRuns,
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
+      invalidateMeasurements(queryClient);
       setConfirming(false);
     },
   });
@@ -475,9 +478,9 @@ function ClearAllRuns() {
     <span className="flex items-center gap-2">
       <span
         className="text-xs text-ink-2"
-        title="A run some comparison uses as a side is kept, along with anything still executing. Those can still be deleted one at a time, where the cost is shown first — this control is for tidying, not for stripping a stored verdict of its evidence."
+        title="Every comparison built on one of these goes with it — a comparison cannot show its samples or export a report once a side is gone. Anything still executing is left alone; cancel it first."
       >
-        Delete every finished run no comparison uses?
+        Delete every finished run, and every comparison over them?
       </span>
       <button
         onClick={() => clear.mutate()}
@@ -518,10 +521,7 @@ function DeleteRunButton({
   const remove = useMutation({
     mutationFn: () => deleteRun(runId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["runs"] });
-      // Those comparisons keep their verdict and lose this side's answers, so
-      // anything showing them is now stale.
-      queryClient.invalidateQueries({ queryKey: ["comparisons"] });
+      invalidateMeasurements(queryClient);
       // Back to the list: the page we are standing on no longer has a subject.
       onDeleted();
     },
@@ -544,7 +544,9 @@ function DeleteRunButton({
       <span className="max-w-md text-xs text-ink-2">
         Delete this run and its samples?
         {comparisonCount > 0 &&
-          ` Used by ${comparisonCount} comparison${comparisonCount === 1 ? "" : "s"}, which keep their verdict and lose this side's answers.`}
+          ` The ${comparisonCount} comparison${comparisonCount === 1 ? "" : "s"} built on it ${
+            comparisonCount === 1 ? "goes" : "go"
+          } too; the other side of ${comparisonCount === 1 ? "it" : "each"} is kept.`}
       </span>
       <button
         onClick={() => remove.mutate()}
@@ -707,8 +709,8 @@ function RunDetail({ runId, onDeleted }: { runId: string; onDeleted: () => void 
         runId={runId}
         onFinished={() => {
           queryClient.invalidateQueries({ queryKey: ["run", runId] });
-          queryClient.invalidateQueries({ queryKey: ["runs"] });
           queryClient.invalidateQueries({ queryKey: ["hardware"] });
+          invalidateMeasurements(queryClient);
         }}
       />
 

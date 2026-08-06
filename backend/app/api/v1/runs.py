@@ -123,6 +123,12 @@ class RunOut(BaseModel):
     mean_latency_ms: float
     mean_ttft_ms: float
     mean_tokens_per_second: float
+    #: Highest VRAM in use on the primary GPU during inference, and the level it
+    #: sat at before the model loaded. Both zero when there is no NVIDIA driver
+    #: to ask — *not measured*, which is a different statement from *no memory
+    #: used*, and the UI renders it as such.
+    peak_vram_bytes: int
+    baseline_vram_bytes: int
     total_wall_clock_ms: float
 
     scorecard: dict[str, Any]
@@ -167,6 +173,8 @@ class RunOut(BaseModel):
             mean_latency_ms=round(run.mean_latency_ms, 1),
             mean_ttft_ms=round(run.mean_ttft_ms, 1),
             mean_tokens_per_second=round(run.mean_tokens_per_second, 2),
+            peak_vram_bytes=run.peak_vram_bytes or 0,
+            baseline_vram_bytes=run.baseline_vram_bytes or 0,
             total_wall_clock_ms=round(run.total_wall_clock_ms, 1),
             scorecard=run.scorecard or {},
             environment=run.environment or {},
@@ -222,7 +230,11 @@ async def create_run(
         )
 
     dataset = (
-        await session.execute(select(Dataset).where(Dataset.slug == request.dataset_slug))
+        await session.execute(
+            select(Dataset).where(
+                Dataset.slug == request.dataset_slug, Dataset.is_current.is_(True)
+            )
+        )
     ).scalar_one_or_none()
     if dataset is None:
         raise DatasetNotFoundError(f"Dataset '{request.dataset_slug}' does not exist.")
@@ -432,12 +444,19 @@ async def delete_run(
     executor would leave it writing Predictions against a Run that no longer
     exists, and the GPU still occupied by a Model nothing is tracking.
 
-    A Run used by a Comparison *can* be deleted, and the caller is told how many
-    Comparisons that affects before confirming. Those Comparisons keep their
-    Verdict, their Regression Matrix and their per-Sample Transitions — all of
-    which remain true of the measurements that were taken — and lose only this
-    side's raw answers, which the Report then says are gone rather than hiding
-    the Sample.
+    **Comparisons that used this Run go with it.** A Comparison is a statement
+    about two Runs; with one of them gone it can no longer show the Sample
+    Explorer, re-derive its interval, or export a Report — the parts people
+    actually open it for. Keeping the Verdict alone was the earlier behaviour and
+    it left rows that looked like findings and behaved like stubs.
+
+    The Comparison's *other* Run is kept. That one is a measurement in its own
+    right, it cost GPU time, and it can serve a later Comparison; deleting it
+    would be destroying evidence to tidy up a conclusion. So this removes the
+    conclusion and leaves the evidence, which is the same trade "delete a
+    Comparison, keep both Runs" already makes in the other direction.
+
+    The caller is told how many Comparisons will go before confirming.
     """
     run = await _require_run(session, run_id)
 
@@ -458,7 +477,25 @@ async def delete_run(
             select(func.count()).select_from(Prediction).where(Prediction.run_id == run_id)
         )
     ).scalar_one()
-    affected = (await _comparison_usage(session)).get(run_id, 0)
+
+    # Deleted before the Run, not after: `runs.comparison_id` and the two
+    # `comparisons.*_run_id` columns point at each other, so removing the Run
+    # first leaves a Comparison referencing a row that is going away inside the
+    # same transaction — which `foreign_keys=ON` is entitled to refuse.
+    doomed = list(
+        (
+            await session.execute(
+                select(Comparison).where(
+                    (Comparison.baseline_run_id == run_id) | (Comparison.candidate_run_id == run_id)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for comparison in doomed:
+        await session.delete(comparison)
+    await session.flush()
 
     await session.delete(run)
     await session.commit()
@@ -469,14 +506,14 @@ async def delete_run(
         "run_deleted",
         run_id=run_id,
         predictions=int(predictions),
-        comparisons_affected=affected,
+        comparisons_deleted=len(doomed),
     )
 
     return {
         "run_id": run_id,
         "deleted": True,
         "predictions_deleted": int(predictions),
-        "comparisons_affected": affected,
+        "comparisons_deleted": len(doomed),
     }
 
 
@@ -485,16 +522,18 @@ async def delete_all_runs(
     confirm: Annotated[bool, Query(description="Must be true.")] = False,
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Delete every finished Run that no Comparison is using.
+    """Delete every finished Run, and every Comparison built on one.
 
     Offered because a few dozen exploratory Runs is the normal state of this
     screen after an afternoon's work, and deleting them one at a time is not a
     reasonable ask.
 
-    Two kinds are held back. A Run still executing, obviously. And a Run some
-    Comparison uses as a side — deletable on its own, where the caller is shown
-    what it costs and decides, but not swept up by a control pressed casually to
-    tidy a list. The count comes back so the UI can say which is which.
+    Only a Run still executing is held back. Comparisons used to be: a Run some
+    Comparison referenced was skipped, so that pressing this casually could not
+    strip a stored Verdict of its evidence. That protection stopped meaning
+    anything once deleting a single Run took its Comparisons with it — the
+    Comparison cannot survive its Run either way, so refusing to sweep it up only
+    left the list half-cleared and the reason invisible.
     """
     if not confirm:
         raise ConfirmationRequiredError(
@@ -503,10 +542,23 @@ async def delete_all_runs(
         )
 
     runs = list((await session.execute(select(Run))).scalars().all())
-    in_use = await _comparison_usage(session)
-    removable = [run for run in runs if RunStatus(run.status).is_terminal and run.id not in in_use]
-    kept_running = sum(1 for run in runs if not RunStatus(run.status).is_terminal)
-    kept_compared = len(runs) - len(removable) - kept_running
+    removable = [run for run in runs if RunStatus(run.status).is_terminal]
+    removable_ids = {run.id for run in removable}
+    kept_running = len(runs) - len(removable)
+
+    # Comparisons first, for the same reason as the single-Run path: the two
+    # tables reference each other, and dropping a Run out from under a
+    # Comparison inside one transaction is something `foreign_keys=ON` may
+    # refuse.
+    doomed = [
+        comparison
+        for comparison in (await session.execute(select(Comparison))).scalars().all()
+        if comparison.baseline_run_id in removable_ids
+        or comparison.candidate_run_id in removable_ids
+    ]
+    for comparison in doomed:
+        await session.delete(comparison)
+    await session.flush()
 
     for run in removable:
         await session.delete(run)
@@ -516,13 +568,13 @@ async def delete_all_runs(
     log.info(
         "runs_cleared",
         deleted=len(removable),
+        comparisons_deleted=len(doomed),
         kept_running=kept_running,
-        kept_compared=kept_compared,
     )
     return {
         "deleted": len(removable),
+        "comparisons_deleted": len(doomed),
         "kept_running": kept_running,
-        "kept_compared": kept_compared,
     }
 
 

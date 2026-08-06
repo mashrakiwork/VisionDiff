@@ -165,6 +165,7 @@ function DeleteButton({ model, onDelete }: { model: Model; onDelete?: () => void
       <button
         onClick={onDelete}
         title="Delete from disk"
+        aria-label={`Delete ${model.display_name} from disk`}
         className="rounded-md p-1.5 text-ink-3 opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--color-regress-soft)]/30 hover:text-[var(--color-regress)] focus:opacity-100"
       >
         <Trash2 size="0.875rem" />

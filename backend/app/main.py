@@ -31,6 +31,14 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         lmstudio=settings.lmstudio_url,
     )
 
+    # Schema first, before anything reads a table. A local tool that demanded a
+    # migration command after a `git pull` would mostly produce confused bug
+    # reports, so it migrates itself; `app.db.migrate` explains how a database
+    # from the pre-Alembic `create_all` era is adopted rather than rebuilt.
+    from app.db.migrate import upgrade_database
+
+    await upgrade_database()
+
     # Datasets live on disk and are indexed in the database. Reconciling at boot
     # means a Dataset generated or dropped in while the server was down is
     # available immediately, rather than on whoever happens to open the gallery.
