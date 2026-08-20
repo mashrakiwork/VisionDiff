@@ -5,7 +5,6 @@ echo.
 echo   VisionDiff - starting
 echo   ==================================================
 
-:: The LM Studio server is idempotent to start, so this is safe to run every time.
 if exist "%USERPROFILE%\.lmstudio\bin\lms.exe" (
   echo   Starting LM Studio server...
   "%USERPROFILE%\.lmstudio\bin\lms.exe" server start >nul 2>&1
@@ -30,14 +29,20 @@ if not exist "frontend\node_modules" (
   exit /b 1
 )
 
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$busy = 0; foreach ($port in 8000, 5173) { $conn = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)[0]; if ($conn) { $owner = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue; Write-Host ('   [ !! ] port ' + $port + ' is already in use by PID ' + $conn.OwningProcess); if ($owner) { Write-Host ('          ' + $owner.Path) }; $busy = 1 } }; exit $busy"
+if errorlevel 1 (
+  echo.
+  echo   Close whatever holds the port, then start again.
+  exit /b 1
+)
+
 echo   Starting backend  on http://127.0.0.1:8000
 start "VisionDiff backend" cmd /k "cd /d "%~dp0backend" && uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
 
 echo   Starting frontend on http://localhost:5173
 start "VisionDiff frontend" cmd /k "cd /d "%~dp0frontend" && npm run dev"
 
-:: Give Vite a moment to bind the port before the browser races it.
-timeout /t 4 /nobreak >nul
+powershell -NoProfile -Command "Start-Sleep -Seconds 4"
 start "" "http://localhost:5173"
 
 echo   ==================================================

@@ -1,26 +1,15 @@
-# Closes the VisionDiff servers and the console windows start.bat opened.
-#
-# Processes are matched by command line rather than by window title. start.bat
-# labels each window "VisionDiff backend" and "VisionDiff frontend", but on
-# Windows 11 a console is hosted inside WindowsTerminal.exe: taskkill's
-# WINDOWTITLE filter therefore targets the terminal window rather than the
-# cmd.exe inside it, and the title that window advertises is the active tab's,
-# which cmd.exe overwrites with whatever command is currently running. The
-# moment uvicorn starts, "VisionDiff backend" is no longer the title -- so the
-# filter matched nothing and both windows outlived stop.bat.
-#
-# A command line, unlike a title, is fixed for the life of the process.
+# Stops the VisionDiff backend and frontend and closes the windows start.bat
+# opened. Processes are matched by command line (which is stable) rather than by
+# window title (which cmd.exe rewrites as commands run).
 
 param([string]$Root)
 
-# Defaulted here rather than passed in from stop.bat: %~dp0 ends in a backslash,
-# and a trailing backslash inside a quoted argument escapes the closing quote.
 if (-not $Root) { $Root = $PSScriptRoot }
 $Root = $Root.TrimEnd('\')
 
 $all = Get-CimInstance Win32_Process
 
-# Never target this script, the shell that launched it, or their ancestors.
+# This script and its ancestors are never targets.
 $self = @()
 $walk = $PID
 while ($walk -and $walk -gt 4) {
@@ -31,21 +20,34 @@ while ($walk -and $walk -gt 4) {
 
 $roots = @()
 
-# The consoles start.bat opened for *this* checkout. Killing the console tree
-# takes the server inside it and closes the window with it.
+# Servers launched from this checkout, limited to the process kinds start.bat
+# spawns so an unrelated shell is not caught by the keyword match.
+$spawned = 'cmd.exe', 'python.exe', 'node.exe', 'uv.exe', 'uvicorn.exe'
 foreach ($process in $all) {
-    if ($process.CommandLine -and
+    if ($spawned -contains $process.Name -and
+        $process.CommandLine -and
         $process.CommandLine -like "*$Root*" -and
         $process.CommandLine -match 'uvicorn|npm(\.cmd)? run dev|vite') {
         $roots += [int]$process.ProcessId
     }
 }
 
-# A server started by hand has no window to close, but it still holds the port
-# the next start.bat needs.
+# The app's ports, in case a server was started by hand and has no window.
+# Anything on those ports that is not ours is named and left alone.
 foreach ($port in 8000, 5173) {
     foreach ($connection in @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) {
-        $roots += [int]$connection.OwningProcess
+        $owner = $all | Where-Object { $_.ProcessId -eq $connection.OwningProcess }
+        $mine = $owner -and (
+            ($owner.ExecutablePath -and $owner.ExecutablePath.StartsWith($Root, 'OrdinalIgnoreCase')) -or
+            ($owner.CommandLine -and $owner.CommandLine -like "*$Root*"))
+        if ($mine) {
+            $roots += [int]$connection.OwningProcess
+        } else {
+            $what = if ($owner) { $owner.ExecutablePath } else { 'an unknown process' }
+            Write-Host "   Port $port is held by PID $($connection.OwningProcess), which is not VisionDiff:"
+            Write-Host "     $what"
+            Write-Host '     Left running.'
+        }
     }
 }
 
@@ -64,8 +66,7 @@ foreach ($id in ($roots | Sort-Object -Unique)) {
     $targets += Get-ProcessTree -Id $id -Table $all
 }
 
-# Deepest first: killing a console before the server inside it would leave the
-# server running with nothing attached to it.
+# Deepest first, so a server dies before the console hosting it.
 $targets = @($targets | Where-Object { $_ -gt 4 -and $self -notcontains $_ })
 [array]::Reverse($targets)
 
@@ -78,7 +79,7 @@ foreach ($id in $targets) {
         Stop-Process -Id $id -Force -ErrorAction Stop
         $stopped++
     } catch {
-        # Already gone -- almost always a child that died with its parent.
+        # Already gone, usually a child that died with its parent.
     }
 }
 
