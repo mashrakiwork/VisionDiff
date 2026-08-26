@@ -27,14 +27,16 @@ Most model comparisons are impressions — load two models, ask a few questions,
 
 ## Requirements
 
+**`setup.bat` installs everything in this table except the GPU**, using winget, and only when it is missing — it never upgrades a version the machine already has. The table is here so you know what ends up on your machine, and what to install by hand if winget is unavailable.
+
 | | | |
 |---|---|---|
-| **LM Studio** | required | The inference engine. Get it from [lmstudio.ai/download](https://lmstudio.ai/download) — the **Download LM Studio** button, *not* **Bionic**, which is a separate agent app and is not what VisionDiff talks to. Run `lms bootstrap` once after installing to put the `lms` CLI on your `PATH`. |
-| **Python 3.12** | required | Installed automatically by `uv`. |
-| **Node.js 20+** | required | For the frontend. |
-| **uv** | required | Python dependency management. |
-| **ffmpeg** | recommended | Image normalisation. `winget install Gyan.FFmpeg` |
-| **NVIDIA GPU** | recommended | CPU-only inference works but is impractically slow for a sweep. |
+| **LM Studio** | required | The inference engine. Installed as `ElementLabs.LMStudio`, followed by `lms bootstrap` to put the `lms` CLI on your `PATH` — the backend talks to that CLI. By hand: [lmstudio.ai/download](https://lmstudio.ai/download), the **Download LM Studio** button, *not* **Bionic**, which is a separate agent app and is not what VisionDiff talks to. |
+| **Python 3.12** | required | Installed automatically by `uv`; nothing to do. |
+| **Node.js 20+** | required | For the frontend. Installed as `OpenJS.NodeJS.LTS`. |
+| **uv** | required | Python dependency management. Installed as `astral-sh.uv`. |
+| **ffmpeg** | recommended | Image normalisation. Installed as `Gyan.FFmpeg`. Without it the app still runs, with normalisation unavailable. |
+| **NVIDIA GPU** | recommended | CPU-only inference works but is impractically slow for a sweep. Never installed, obviously — setup just reports what it finds. |
 
 Developed against an RTX 4080 (16 GB VRAM). Models up to roughly 14B at Q4 fit comfortably.
 
@@ -46,7 +48,9 @@ Developed against an RTX 4080 (16 GB VRAM). Models up to roughly 14B at Q4 fit c
 setup.bat
 ```
 
-Checks every dependency and prints a readiness table, installs backend and frontend packages, creates `.env`, initialises the database, and generates the bundled datasets.
+**Run this once after cloning.** It takes a fresh clone to a runnable app: installs any missing tool listed under [Requirements](#requirements), prints a readiness table, installs the backend and frontend packages, creates `.env`, initialises the database, and generates the bundled datasets. It needs an internet connection the first time and takes a few minutes.
+
+It is safe to run again, and worth running after a pull that adds a dependency or a migration — it keeps the `.env` and any dataset that still verifies. It also checks that the virtualenv's console scripts actually run, and rebuilds it if they do not: an environment can be importable while the `uv` shim `start.bat` launches the backend through is broken, and a plain `uv sync` will not repair that. Every path it uses comes from the folder the script itself sits in, so the repository can be cloned anywhere.
 
 ```bash
 start.bat

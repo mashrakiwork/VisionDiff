@@ -37,10 +37,13 @@ if errorlevel 1 (
 )
 
 echo   Starting backend  on http://127.0.0.1:8000
-start "VisionDiff backend" cmd /k "cd /d "%~dp0backend" && uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
+:: /d sets the new window's working directory, so the command itself stays a
+:: plain relative one. The nested-quote form this replaces broke on any path
+:: containing a bracket or an ampersand.
+start "VisionDiff backend" /d "%~dp0backend" cmd /k "uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload"
 
 echo   Starting frontend on http://localhost:5173
-start "VisionDiff frontend" cmd /k "cd /d "%~dp0frontend" && npm run dev"
+start "VisionDiff frontend" /d "%~dp0frontend" cmd /k "npm run dev"
 
 powershell -NoProfile -Command "Start-Sleep -Seconds 4"
 start "" "http://localhost:5173"
