@@ -1,10 +1,74 @@
 # VisionDiff
 
+[![CI](https://github.com/mashrakiwork/VisionDiff/actions/workflows/ci.yml/badge.svg)](https://github.com/mashrakiwork/VisionDiff/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+
 **Compare Vision AI Models.** Local, reproducible, side-by-side regression testing for vision-language models, running entirely on your own machine through [LM Studio](https://lmstudio.ai/download).
 
 Pick a **Baseline** model and a **Candidate** model, run them both over the same **Dataset** with known **Ground Truth**, and get a verdict: did the Candidate *improve*, *regress*, or *not change*?
 
 Most model comparisons are impressions — load two models, ask a few questions, form a view. VisionDiff answers a narrower question that has an answer: given a fixed dataset, fixed decoding parameters and byte-identical inputs, **which samples did the Candidate get right that the Baseline got wrong, and which did it break?**
+
+---
+
+## Walkthrough
+
+The clips below are the real app driven against a real backend, LM Studio and an
+RTX 4080 — the download is a real download, the runs are real inference, and the
+numbers are whatever the two models actually scored. They are cut, not staged:
+the minutes a download or a 120-sample run takes are skipped or time-lapsed, and
+every cut says so on screen. All five are produced by
+[`tools/record_demo.py`](tools/record_demo.py), and are uploaded to GitHub and
+embedded by URL rather than committed, so they regenerate after an interface
+change without weighing the repository down.
+
+### Downloading a model
+
+A one-click download from the curated catalog. The Fit Estimate scores every
+model against this machine first — fits, tight, CPU offload, or too big — and the
+card flips to *Downloading* on click; LM Studio owns the percentage, so the app
+points at it rather than inventing a progress bar.
+
+https://github.com/user-attachments/assets/d37f03c5-8d83-4b21-9941-6c39d256da47
+
+### Datasets
+
+Four datasets, 460 samples, generated in-repo from a fixed seed so ground truth
+is exact by construction. Every image sits beside its answer, filterable by the
+three difficulty bands a comparison can be broken down over.
+
+https://github.com/user-attachments/assets/6cad066f-5e31-4543-9b34-b99bcdab947f
+
+### A single run
+
+One model over one dataset. The console streams over SSE — a phase stepper, a
+live pass/fail tally, and one line per sample with the answer and its latency —
+and the scorecard appears when it finishes: mean score, latency, time to first
+token, decode rate and score per 1000 tokens.
+
+https://github.com/user-attachments/assets/d41cc7f9-9fb8-45dc-9993-f8c98da662c7
+
+### Comparing two models
+
+Baseline against Candidate over the same dataset, run back to back under one lock
+so nothing changes the machine between them — here Qwen3-VL 2B reused from the run
+above, against Qwen3-VL 8B measured live. The result is a **Verdict** with a 95%
+confidence interval, a **Regression Matrix** of fixed against broke with an exact
+McNemar test, and both scorecards side by side with the delta in its own column.
+
+https://github.com/user-attachments/assets/5f381bfe-0983-4852-85a0-c441af9da9ee
+
+### Results in detail, and a PDF
+
+The report carries every sample — the image, both answers against the same ground
+truth, and a per-task, per-difficulty breakdown — above a full provenance block.
+The HTML reaches nothing over the network: the CSS and JavaScript are inline and
+every thumbnail is a `data:` URI, so it opens offline years from now. *Save as
+PDF* from its own toolbar prints it; an
+[example PDF](docs/media/sample-report.pdf) is committed alongside.
+
+https://github.com/user-attachments/assets/cd3a6cc6-2c3e-412a-a0d5-4be2ebb3ad60
 
 ---
 

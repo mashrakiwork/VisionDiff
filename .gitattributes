@@ -9,3 +9,11 @@
 # Lockfiles are generated; collapse them in diffs and reviews.
 uv.lock linguist-generated=true
 package-lock.json linguist-generated=true
+
+# Recorded walkthroughs and the example report. Binary, and never normalised —
+# line-ending translation on a GIF corrupts it.
+*.gif binary
+*.png binary
+*.jpg binary
+*.webp binary
+*.pdf binary
