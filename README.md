@@ -1,22 +1,83 @@
+<div align="center">
+
+<img src="docs/media/logo.svg" alt="VisionDiff" width="120">
+
 # VisionDiff
 
+### Did the new vision model actually get better? Get an answer, not an impression.
+
+**Local, reproducible regression testing for vision-language models, on your own machine.**
+
 [![CI](https://github.com/mashrakiwork/VisionDiff/actions/workflows/ci.yml/badge.svg)](https://github.com/mashrakiwork/VisionDiff/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/)
+![Runs locally](https://img.shields.io/badge/runs-100%25%20local-2ea44f?style=for-the-badge)
+![LM Studio](https://img.shields.io/badge/inference-LM%20Studio-7c5cff?style=for-the-badge)
+![95% CI](https://img.shields.io/badge/verdicts-95%25%20confidence%20interval-e5484d?style=for-the-badge)
+![License](https://img.shields.io/badge/license-all%20rights%20reserved-555?style=for-the-badge)
 
-**Compare Vision AI Models.** Local, reproducible, side-by-side regression testing for vision-language models, running entirely on your own machine through [LM Studio](https://lmstudio.ai/download).
+[**See it in action**](#see-it-in-action) &nbsp;·&nbsp; [**Features**](#features) &nbsp;·&nbsp; [**Quick start**](#quick-start) &nbsp;·&nbsp; [**Architecture**](#architecture)
 
-Pick a **Baseline** model and a **Candidate** model, run them both over the same **Dataset** with known **Ground Truth**, and get a verdict: did the Candidate *improve*, *regress*, or *not change*?
+</div>
 
-Most model comparisons are impressions — load two models, ask a few questions, form a view. VisionDiff answers a narrower question that has an answer: given a fixed dataset, fixed decoding parameters and byte-identical inputs, **which samples did the Candidate get right that the Baseline got wrong, and which did it break?**
+<br>
 
----
+https://github.com/user-attachments/assets/b7f5cb41-8c8d-4ffb-b9ca-19bf44d57e49
 
-## Demo
+<sub align="center">The real app against a real backend, LM Studio and an RTX 4080. The inference is real and the numbers are whatever the models actually scored. Long waits are skipped or time-lapsed, and every cut says so on screen.</sub>
 
-The videos and screenshots live on the public page:
-[VisionDiff-Tool](https://github.com/mashrakiwork/VisionDiff-Tool).
-An [example PDF report](docs/media/sample-report.pdf) is committed alongside.
+<br>
+
+## Why VisionDiff
+
+Most model comparisons are impressions: load two models, ask a few questions, form a view. VisionDiff answers a narrower question that has an answer. Given a fixed dataset, fixed decoding parameters and byte-identical inputs, **which samples did the Candidate get right that the Baseline got wrong, and which did it break?**
+
+|  |  |
+|---|---|
+| ⚖️ **A verdict you can defend** | Improved, regressed or no change, with a 95% confidence interval and an exact McNemar test. |
+| 🔁 **Same conditions, every time** | Both models run back to back under one lock, and every run records a fingerprint of its conditions. |
+| 🏠 **Entirely on your machine** | Inference goes through LM Studio on your own GPU. Reports open offline, with no network calls of any kind. |
+| 🧾 **Every sample on show** | Each image with both answers against the same ground truth, never just a final number. |
+
+<br>
+
+## See it in action
+
+### 1 · Find a model that fits
+
+Browse what's on disk or download from a curated catalog. The **Fit Estimate** scores each model against your machine first: fits, tight, CPU offload or too big.
+
+https://github.com/user-attachments/assets/1ac7469e-a33c-4b31-a86a-78ddbc75dfa2
+
+<br>
+
+### 2 · Pick a dataset
+
+Four datasets and 460 samples, generated from a fixed seed so ground truth is exact by construction. Every image sits beside its answer. You can import your own too, and any invalid row is reported by line number before anything is written.
+
+https://github.com/user-attachments/assets/e3f663f7-9840-4317-b55f-6343febea333
+
+<br>
+
+### 3 · Watch a run
+
+One model over one dataset, streaming live: a phase stepper, a pass/fail tally, and one line per sample with the answer and its latency. The scorecard appears when it finishes.
+
+https://github.com/user-attachments/assets/45747c95-3fcd-48ef-b350-9fbf99eee237
+
+<br>
+
+### 4 · Get the verdict
+
+The **Regression Matrix** shows what was fixed against what broke, and its cells work as filters. Both scorecards sit side by side, with the difference in its own column. The video at the top of this page shows all of it.
+
+<br>
+
+### 5 · Keep the evidence
+
+The report carries every sample above a full provenance block. It's a self-contained HTML file, so it still opens offline years from now, and it prints to PDF from its own toolbar. **[See an example PDF](docs/media/sample-report.pdf)**.
+
+https://github.com/user-attachments/assets/374c10b6-186f-43aa-8dfe-e077284d8633
+
+<br>
 
 ---
 
@@ -372,4 +433,4 @@ Design notes and the deviations between plan and build are in [`docs/PLAN.md`](d
 
 ## License
 
-MIT — including the bundled datasets, which are generated in-repo rather than redistributed. Every dataset's licence is recorded in its manifest and shown in the UI, so an imported one carries its own terms.
+Source available, all rights reserved. See [LICENSE](LICENSE). The bundled datasets are generated in-repo rather than redistributed; every dataset's licence is recorded in its manifest and shown in the UI, so an imported one carries its own terms.

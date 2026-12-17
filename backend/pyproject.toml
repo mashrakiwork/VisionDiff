@@ -5,7 +5,7 @@ description = "VisionDiff — local vision-language model comparison and regress
 # No `readme` field: the project README lives at the repository root, outside this
 # package directory, and hatchling cannot reference a path above itself.
 requires-python = ">=3.12,<3.13"
-license = { text = "MIT" }
+license = { text = "All rights reserved" }
 
 dependencies = [
     "fastapi>=0.115",
