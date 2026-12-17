@@ -20,7 +20,7 @@
 
 <br>
 
-https://github.com/user-attachments/assets/b7f5cb41-8c8d-4ffb-b9ca-19bf44d57e49
+https://github.com/user-attachments/assets/ee0dff9d-1958-4dee-9144-31c1354cb36f
 
 <sub align="center">The real app against a real backend, LM Studio and an RTX 4080. The inference is real and the numbers are whatever the models actually scored. Long waits are skipped or time-lapsed, and every cut says so on screen.</sub>
 
@@ -45,7 +45,7 @@ Most model comparisons are impressions: load two models, ask a few questions, fo
 
 Browse what's on disk or download from a curated catalog. The **Fit Estimate** scores each model against your machine first: fits, tight, CPU offload or too big.
 
-https://github.com/user-attachments/assets/1ac7469e-a33c-4b31-a86a-78ddbc75dfa2
+https://github.com/user-attachments/assets/47ec2925-6341-45d0-a27a-36caf7231c01
 
 <br>
 
@@ -53,7 +53,7 @@ https://github.com/user-attachments/assets/1ac7469e-a33c-4b31-a86a-78ddbc75dfa2
 
 Four datasets and 460 samples, generated from a fixed seed so ground truth is exact by construction. Every image sits beside its answer. You can import your own too, and any invalid row is reported by line number before anything is written.
 
-https://github.com/user-attachments/assets/e3f663f7-9840-4317-b55f-6343febea333
+https://github.com/user-attachments/assets/f6d1a567-ba48-4c79-91da-b04a8da27d49
 
 <br>
 
@@ -61,7 +61,7 @@ https://github.com/user-attachments/assets/e3f663f7-9840-4317-b55f-6343febea333
 
 One model over one dataset, streaming live: a phase stepper, a pass/fail tally, and one line per sample with the answer and its latency. The scorecard appears when it finishes.
 
-https://github.com/user-attachments/assets/45747c95-3fcd-48ef-b350-9fbf99eee237
+https://github.com/user-attachments/assets/a258a2d7-00e8-498a-99b3-d861fc66e05b
 
 <br>
 
@@ -75,7 +75,7 @@ The **Regression Matrix** shows what was fixed against what broke, and its cells
 
 The report carries every sample above a full provenance block. It's a self-contained HTML file, so it still opens offline years from now, and it prints to PDF from its own toolbar. **[See an example PDF](docs/media/sample-report.pdf)**.
 
-https://github.com/user-attachments/assets/374c10b6-186f-43aa-8dfe-e077284d8633
+https://github.com/user-attachments/assets/f67c9494-c11e-4e95-bc12-5dde0f549a25
 
 <br>
 
